@@ -463,10 +463,9 @@ def idt(rec, dims, st):
 
 
 # ===================================================================== HT-IDT
-def htidt(rec, dims, st):
-    """ASTM D8666-26: S_t,HT = 2000 P / (pi t D), kPa, with P in N and t, D in mm."""
-    t_, D = dims["t"], dims["D"]
-    warn, notes = [], []
+def _peak_only(rec, st):
+    """Raw record from the start load to the first point below the end load after the peak.
+    Displacement is optional: without it, the plot uses time."""
     P = np.asarray(rec["P"], float)
     t = np.asarray(rec["t"], float) if rec.get("t") is not None else np.arange(len(P), dtype=float)
     u = np.asarray(rec["u"], float) if rec.get("u") is not None else np.full(len(P), np.nan)
@@ -481,19 +480,96 @@ def htidt(rec, dims, st):
     i1 = ip + int(below[0]) if len(below) else len(P)
     P, t, u = P[i0:i1], t[i0:i1] - t[i0], u[i0:i1]
     ip -= i0
-    has_u = bool(np.isfinite(u).all())
+    has_u = bool(len(u) and np.isfinite(u).all())
     u0 = u - u[0] if has_u else u
+    x = u0 if has_u else t
+    pr = {"t": t, "P": P, "u": u0, "ip": ip, "info": {"end_found": bool(len(below)), "start_found": bool(len(above))}, "full": None}
+    return pr, has_u, x
+
+
+def htidt(rec, dims, st):
+    """ASTM D8666-26: S_t,HT = 2000 P / (pi t D), kPa, with P in N and t, D in mm."""
+    t_, D = dims["t"], dims["D"]
+    warn, notes = [], []
+    pr, has_u, x = _peak_only(rec, st)
+    t, P, u0, ip = pr["t"], pr["P"], pr["u"], pr["ip"]
     Pm = float(P[ip])
     S = 2000 * (Pm * 1000) / (math.pi * t_ * D)
     out = {"Pmax": Pm, "St_HT": S, "St_HT_psi": S * 0.1450377, "t_peak": float(t[ip]),
            "u_peak": float(u0[ip]) if has_u else float("nan")}
-    x = u0 if has_u else t
     plot = {"x": "LLD (mm)" if has_u else "Time (s)", "y": "Load (kN)",
             "series": [{"name": "Raw data", "cls": "raw", "pts": _pts(x, P)}],
             "points": [{"name": "Peak", "x": float(x[ip]), "y": Pm}], "lines": []}
-    pr = {"t": t, "P": P, "u": u0, "ip": ip, "info": {"end_found": bool(len(below))}, "full": None}
     cols = {"Time (s)": t, "LLD zeroed (mm)": u0, "Load (kN)": P}
     return dict(outputs=out, warnings=warn, notes=notes, plot=plot, fit={}, cols=cols, pr=pr)
+
+
+# ======================================================================== TSR
+def tsr_strength(Pm_kN, t, D):
+    """AASHTO T 283-26 and ASTM D4867-26: S_t = 2000 P / (pi t D), kPa, with P in N and t, D in mm."""
+    return 2000 * (Pm_kN * 1000) / (math.pi * t * D)
+
+
+def tsr_flags(dims, st):
+    """Warnings and notes from the optional specimen entries. They flag only."""
+    warn, notes = [], []
+    av = dims.get("av")
+    if av is not None and not (6.5 <= av <= 7.5):
+        notes.append(f"Air voids {av:g}% are outside 7.0 ± 0.5% (both standards, lab-compacted specimens).")
+    sp = dims.get("sat_p")
+    if dims.get("cond") and sp is not None:
+        if sp > 80:
+            warn.append(f"Saturation after partial saturation is {sp:g}%. Above 80% the specimen is treated as damaged and discarded.")
+        elif sp < 70:
+            warn.append(f"Saturation after partial saturation is {sp:g}%. Both standards ask for 70 to 80%.")
+    dmg = dims.get("damage")
+    if dmg is not None and not (0 <= dmg <= 5):
+        warn.append(f"Visual damage {dmg:g} is outside the 0 to 5 scale.")
+    return warn, notes
+
+
+def tsr(rec, dims, st):
+    """Indirect tensile strength of one TSR specimen, dry or conditioned."""
+    pr, has_u, x = _peak_only(rec, st)
+    t, P, u0, ip = pr["t"], pr["P"], pr["u"], pr["ip"]
+    Pm = float(P[ip])
+    S = tsr_strength(Pm, dims["t"], dims["D"])
+    out = {"Pmax": Pm, "ITS": S, "ITS_psi": S * 0.1450377, "t_peak": float(t[ip]),
+           "u_peak": float(u0[ip]) if has_u else float("nan")}
+    warn, notes = tsr_flags(dims, st)
+    plot = {"x": "Deformation (mm)" if has_u else "Time (s)", "y": "Load (kN)",
+            "series": [{"name": "Raw data", "cls": "raw", "pts": _pts(x, P)}],
+            "points": [{"name": "Peak", "x": float(x[ip]), "y": Pm}], "lines": []}
+    cols = {"Time (s)": t, "Deformation zeroed (mm)": u0, "Load (kN)": P}
+    return dict(outputs=out, warnings=warn, notes=notes, plot=plot, fit={}, cols=cols, pr=pr)
+
+
+def tsr_summary(rows, std="t283"):
+    """rows: dicts with St, cond, included and the optional entries. Returns S1, S2 and TSR.
+    T 283 reports TSR = S2/S1 to two decimals. D4867 reports TSR = 100 S2/S1, in %."""
+    out = {}
+    for g, key in (("dry", False), ("cond", True)):
+        sel = [r for r in rows if r.get("included") and bool(r.get("cond")) == key]
+        vals = [r["St"] for r in sel if r.get("St") is not None and math.isfinite(r["St"])]
+        n = len(vals)
+        m = float(np.mean(vals)) if n else float("nan")
+        sd = float(np.std(vals, ddof=1)) if n > 1 else float("nan")
+        d = {"n": n, "mean": m, "sd": sd, "cov": 100 * sd / m if n > 1 and m else float("nan")}
+        for k in ("av", "sat_p", "sat_c", "swell_p", "swell_c", "damage"):
+            xs = [r[k] for r in sel if r.get(k) is not None and math.isfinite(r[k])]
+            d[k] = float(np.mean(xs)) if xs else float("nan")
+            d[k + "_n"] = len(xs)
+        d["cracked"] = sum(1 for r in sel if r.get("cracked"))
+        out[g] = d
+    S1, S2 = out["dry"]["mean"], out["cond"]["mean"]
+    ratio = S2 / S1 if (math.isfinite(S1) and math.isfinite(S2) and S1 > 0) else float("nan")
+    out["ratio"] = ratio
+    if not math.isfinite(ratio):
+        out["tsr"] = float("nan")
+    else:  # half up, as the page does
+        out["tsr"] = math.floor(ratio * 100 + 0.5 + 1e-9) / 100 if std == "t283" else 100 * ratio
+    out["unit"] = "" if std == "t283" else "%"
+    return out
 
 
 # =================================================================== IDEAL-RT
@@ -526,4 +602,4 @@ def idealrt(rec, dims, st):
 
 
 ANALYZE = {"ifit": ifit, "idealct": idealct, "donut": donut, "scb": scb, "sltscb": sltscb, "dct": dct, "idt": idt,
-           "htidt": htidt, "idealrt": idealrt}
+           "htidt": htidt, "idealrt": idealrt, "tsr": tsr}

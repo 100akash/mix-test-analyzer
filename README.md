@@ -1,6 +1,6 @@
 # Mix Test Analyzer
 
-A tool for processing asphalt mixture performance test files, for cracking and rutting.
+A tool for processing asphalt mixture performance test files, for cracking, moisture damage and rutting.
 Upload the load and displacement files from your test frame.
 The tool maps the columns, checks the loading rate, fits the curves and reports the indices.
 
@@ -15,6 +15,7 @@ It runs entirely in your browser. Your files are read in the page and never uplo
 | Intermediate | I-FIT | AASHTO T 393-21 | Flexibility index, G<sub>f</sub>, post-peak slope |
 | Intermediate | IDEAL-CT | ASTM D8225-19 | CT<sub>index</sub>, G<sub>f</sub>, \|m<sub>75</sub>\|, N<sub>flex</sub> |
 | Intermediate | DONUT | *Draft* ASTM | DONUT index, G<sub>f</sub>, \|S<sub>75</sub>\| |
+| Intermediate | TSR | AASHTO T 283-26 or ASTM D4867-26 | Tensile strength ratio, dry and conditioned strengths S<sub>1</sub> and S<sub>2</sub> |
 | Low | SCB | AASHTO T 394-21 | G<sub>f</sub> with power-law tail, K<sub>IC</sub>, stiffness |
 | Low | SLT-SCB | *Draft* ASTM | LCI, pre-peak G<sub>f</sub>, loading stiffness |
 | Low | DCT | ASTM D7313-20 | G<sub>f</sub> from load vs. measured CMOD (fitted CMOD optional) |
@@ -22,7 +23,7 @@ It runs entirely in your browser. Your files are read in the page and never uplo
 | High | HT-IDT | ASTM D8666-26 | HT-IDT strength S<sub>t,HT</sub> |
 | High | IDEAL-RT | ASTM D8360-22 | RT<sub>Index</sub>, shear strength τ<sub>f</sub> (RT<sub>Index</sub> at 7% air voids optional for cores) |
 
-Low and intermediate temperature tests address cracking. High temperature tests address rutting. HWTT (AASHTO T 324) and APA (AASHTO T 340) are planned.
+Low and intermediate temperature tests address cracking. TSR addresses moisture damage. High temperature tests address rutting. HWTT (AASHTO T 324) and APA (AASHTO T 340) are planned.
 
 N<sub>flex</sub> follows Yin et al. (2018). The two draft methods may change before they are published.
 
@@ -31,6 +32,7 @@ N<sub>flex</sub> follows Yin et al. (2018). The two draft methods may change bef
 1. **Test.** Pick the temperature domain (low, intermediate or high), record the test temperature, and pick the test.
 2. **Upload.** Add one file per replicate (CSV, TXT or XLSX). The tool finds time, load, LLD and CMOD columns and their units. Confirm the mapping. Time is optional for every test. Without it, the tool still processes the file but skips the loading-rate and sampling checks. If a frame records load or displacement as negative, the tool flips the sign and says so in the checks and the report. It checks the loading rate and sampling rate against the standard and plots each curve.
 3. **Process.** Choose raw or fitted data, trims, seating energy and load tare. Look at the fit. Enter the specimen dimensions and the batch details. Then run.
+   For TSR, tick Conditioned for each moisture-conditioned specimen, pick the standard and the conditioning for the batch, and add optional air voids, saturation, swell and visual damage. Specimens with only a peak load can be typed in.
 4. **Results.** Mean, SD and COV of each output, with each replicate's values and checks. Remove one outlier or exclude replicates by hand. Export a zip with:
    - one Excel workbook per replicate (summary, processed data with a chart, fit details),
    - a batch summary workbook,
@@ -56,7 +58,7 @@ Then open http://localhost:8765/?local=1. The page then uses the same engine thr
 |---|---|
 | `index.html`, `web/` | The page. `worker.js` runs the engine in the browser with [Pyodide](https://pyodide.org). |
 | `engine/` | All calculations in Python: file reading (`parse.py`), shared fits (`core.py`), each test (`methods.py`), test definitions (`specs.py`), exports (`report.py`) and routes (`routes.py`). |
-| `examples/` | Example files, two sets per test (Mix A, Mix B). I-FIT, IDEAL-CT, DONUT, SLT-SCB and DCT: lab records with names, IDs and dates removed. SCB and IDT strength: synthetic curves back-calculated to match published means (see below). |
+| `examples/` | Example files, two sets per test (Mix A, Mix B), one set for TSR (three dry, three conditioned). I-FIT, IDEAL-CT, DONUT, SLT-SCB, DCT and TSR: lab records with names, IDs and dates removed. SCB and IDT strength: synthetic curves back-calculated to match published means (see below). |
 | `tools/make_examples.py` | Makes the SCB and IDT strength example files. |
 | `tests/test_engine.py` | Engine checks: `python -m pytest tests` |
 | `vendor/` | openpyxl wheels for the browser (MIT). |
@@ -78,7 +80,7 @@ No public raw curves were found for these tests. The example curves are made to 
 
 ## Cite
 
-Bajaj, A. (2026). *Mix Test Analyzer* (Version 0.2). https://akashto.com/mix-test-analyzer/
+Bajaj, A. (2026). *Mix Test Analyzer* (Version 0.3). https://akashto.com/mix-test-analyzer/
 
 ## Credits
 
@@ -102,7 +104,7 @@ Fonts: IBM Plex Sans, IBM Plex Mono and Overpass from Google Fonts.
 
 ## Versions
 
-The current version is v0.2. See [CHANGELOG.md](CHANGELOG.md). Major updates get a new version.
+The current version is v0.3. See [CHANGELOG.md](CHANGELOG.md). Major updates get a new version.
 
 ## License
 

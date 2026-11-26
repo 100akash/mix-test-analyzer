@@ -14,6 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "engine"))
 os.environ.setdefault("MPLBACKEND", "Agg")
 import core  # noqa: E402
+import methods  # noqa: E402
 import routes  # noqa: E402
 
 TESTS = ["ifit", "idealct", "donut", "scb", "sltscb", "dct", "idt"]
@@ -234,3 +235,64 @@ def test_rutting_exports():
         e = call("export", {"run": r["run"], "batch": {"project": "P", "mix": "M"}, "included": [True] * 3, "options": {"format": "xlsx"}})
         names = zipfile.ZipFile(io.BytesIO(base64.b64decode(e["b64"]))).namelist()
         assert any(n.endswith(".pdf") for n in names) and sum(n.endswith(".xlsx") for n in names) >= 4, names
+
+
+def _tsr_payload(F, dims=None):
+    out = []
+    for f in F:
+        tag = f["name"].split("_")[-1].split(".")[0]  # D1..D3 dry, C1..C3 conditioned
+        d = {"t": 95.0, "D": 150.0, "cond": tag.startswith("C")}
+        d.update((dims or {}).get(tag, {}))
+        out.append({"id": f["id"], "roles": f["roles"], "units": {c["role"]: c["unit"] for c in f["cols"] if c["role"] != "ignore"},
+                    "dims": d, "label": tag})
+    return out
+
+
+def test_tsr_examples_and_ratio():
+    F = parse("tsr", "MixA")
+    assert len(F) == 6 and all(f["roles"].get("lld") == 2 for f in F)  # LVDT, not the actuator column
+    for std, want in (("t283", 0.92), ("d4867", 92.27)):
+        r = call("run", {"test": "tsr", "settings": {"tsr_std": std}, "files": _tsr_payload(F)})
+        reps = r["replicates"]
+        assert all(x["checks"]["rate"]["ok"] for x in reps)  # LVDT rate about 50 mm/min
+        assert all(x["checks"]["hz"]["ok"] is None for x in reps)  # no sampling minimum in either standard
+        for x in reps:  # S_t = 2000 P / (pi t D)
+            assert abs(x["outputs"]["ITS"] - 2e6 * x["outputs"]["Pmax"] / (math.pi * 95 * 150)) < 1e-6
+        rows = [{"St": x["outputs"]["ITS"], "cond": x["cond"], "included": True} for x in reps]
+        sm = methods.tsr_summary(rows, std)
+        assert sm["dry"]["n"] == 3 and sm["cond"]["n"] == 3
+        assert abs(sm["tsr"] - want) < 0.01, sm["tsr"]
+    assert methods.tsr_summary([{"St": 1000, "cond": False, "included": True}, {"St": 925, "cond": True, "included": True}])["tsr"] == 0.93
+
+
+def test_tsr_settings_flags_and_typed_peaks():
+    r = call("run", {"test": "tsr", "settings": {"tsr_std": "t283", "cond": "w60"}, "files": [
+        {"id": "t1", "typed": True, "peak": "4700", "peak_unit": "lbf", "label": "C4", "dims": {"t": 95, "D": 150, "cond": True, "sat_p": 84, "av": 8.1}},
+        {"id": "t2", "typed": True, "peak": "", "label": "bad", "dims": {}}]})
+    assert any("freeze-thaw" in d for d in r["settings"]["deviations"])
+    a, b = r["replicates"]
+    assert abs(a["outputs"]["Pmax"] - 4700 * 0.00444822) < 1e-9 and a["cond"] and a["checks"]["rate"]["ok"] is None
+    assert any("80%" in w for w in a["warnings"]) and any("7.0 ± 0.5%" in n for n in a["notes"])
+    assert "error" in b
+    r = call("run", {"test": "tsr", "settings": {"tsr_std": "d4867", "cond": "ft60"}, "files": []})
+    assert r["settings"]["deviations"] == [] and r["settings"]["standard"] == "ASTM D4867-26"
+
+
+def test_tsr_export():
+    F = parse("tsr", "MixA")
+    files = _tsr_payload(F, {"C1": {"sat_p": 75, "damage": 1}, "D1": {"av": 7.1}})
+    files.append({"id": "t1", "typed": True, "peak": "21.0", "peak_unit": "kn", "label": "C4", "dims": {"cond": True}})
+    files.append({"id": "t2", "typed": True, "peak": "x", "label": "bad", "dims": {}})  # fails, so the include list is realigned
+    r = call("run", {"test": "tsr", "settings": {}, "files": files})
+    inc = [True] * len(r["replicates"])
+    inc[0] = False
+    ex = call("export", {"run": r["run"], "included": inc, "reasons": ["by hand"] + [""] * 7, "options": {"format": "xlsx"},
+                         "batch": {"mix": "Mix A"}})
+    z = zipfile.ZipFile(io.BytesIO(base64.b64decode(ex["b64"])))
+    names = z.namelist()
+    assert sum(n.endswith(".xlsx") for n in names) == 8 and any(n.endswith(".pdf") for n in names)
+    from openpyxl import load_workbook
+    wb = load_workbook(io.BytesIO(z.read(next(n for n in names if n.endswith("batch-summary.xlsx")))))
+    assert wb.sheetnames[0] == "TSR"
+    s = json.loads(z.read(next(n for n in names if n.endswith(".json"))))
+    assert [x["included"] for x in s["replicates"]] == [False] + [True] * 6

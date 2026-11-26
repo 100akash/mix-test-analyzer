@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Overpass:wght@600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="web/style.css?v=38">
+<link rel="stylesheet" href="web/style.css?v=39">
 </head>
 <body>
 <header class="topbar">
@@ -25,7 +25,7 @@
     <h1>References</h1>
     <p class="lead">The current standard and the key papers for each test. The PDF report has the method notes for the test you ran.</p>
     <nav class="row small" aria-label="Tests">
-      <a href="#scb">SCB</a><a href="#sltscb">SLT-SCB</a><a href="#dct">DCT</a><a href="#idt">IDT strength</a><a href="#ifit">I-FIT</a><a href="#idealct">IDEAL-CT</a><a href="#donut">DONUT</a><a href="#htidt">HT-IDT</a><a href="#idealrt">IDEAL-RT</a><a href="#cite">Cite</a><a href="#changes">Changes</a>
+      <a href="#scb">SCB</a><a href="#sltscb">SLT-SCB</a><a href="#dct">DCT</a><a href="#idt">IDT strength</a><a href="#ifit">I-FIT</a><a href="#idealct">IDEAL-CT</a><a href="#donut">DONUT</a><a href="#tsr">TSR</a><a href="#htidt">HT-IDT</a><a href="#idealrt">IDEAL-RT</a><a href="#cite">Cite</a><a href="#changes">Changes</a>
     </nav>
   </section>
 
@@ -128,6 +128,17 @@
     </dl>
   </article>
 
+  <article class="card ref" id="tsr">
+    <div class="refhead"><h3>TSR</h3><span class="chip navy">Deformation-control · 50 mm/min</span></div>
+    <dl>
+      <dt>Standards</dt><dd>AASHTO T 283-26. Resistance of Compacted Asphalt Mixtures to Moisture-Induced Damage.<br>ASTM D4867/D4867M-26. Effect of Moisture on Asphalt Concrete Paving Mixtures.</dd>
+      <dt>Paper</dt>
+      <dd><ul>
+        <li>Lottman, R.P. (1982). Predicting moisture-induced damage to asphaltic concrete: field evaluation. <i>NCHRP Report 246</i>, Transportation Research Board. <a href="https://trid.trb.org/view/180935" target="_blank" rel="noopener">trid.trb.org/view/180935</a></li>
+      </ul></dd>
+    </dl>
+  </article>
+
   <h2 class="refgroup">High temperature</h2>
 
   <article class="card ref" id="htidt">
@@ -156,13 +167,14 @@
   <article class="card ref" id="cite">
     <h3>Cite this tool</h3>
     <p>Developed by Akash Bajaj, University of Illinois Urbana-Champaign. <a href="https://github.com/100akash/mix-test-analyzer" target="_blank" rel="noopener">Source code and instructions</a>.</p>
-    <p>Cite as: Bajaj, A. (2026). <i>Mix Test Analyzer</i> (Version 0.2). <a href="https://akashto.com/mix-test-analyzer/">akashto.com/mix-test-analyzer</a></p>
+    <p>Cite as: Bajaj, A. (2026). <i>Mix Test Analyzer</i> (Version 0.3). <a href="https://akashto.com/mix-test-analyzer/">akashto.com/mix-test-analyzer</a></p>
     <p class="small muted">Check results against the standard before use. This is an independent tool. It is not endorsed by AASHTO, ASTM or any agency.</p>
   </article>
 
   <article class="card ref" id="changes">
     <h3>Changes</h3>
     <dl>
+      <dt>v0.3 · November 2026</dt><dd>TSR (AASHTO T 283-26 or ASTM D4867-26), with conditioning per batch, typed peak loads, optional air voids, saturation, swell and visual damage, and S<sub>1</sub>, S<sub>2</sub> and TSR in the report.</dd>
       <dt>v0.2 · November 2026</dt><dd>Renamed from Cracking Test Analyzer to Mix Test Analyzer. Rutting tests at high temperature: HT-IDT (ASTM D8666-26) and IDEAL-RT (ASTM D8360-22), with RT<sub>Index</sub> at 7% air voids as an option for field cores. Temperature domain is now a Low, Intermediate and High slider. HWTT and APA are planned.</dd>
       <dt>v0.1 · November 2026</dt><dd>First release. Seven tests, column detection for CSV, TXT and XLSX files, loading checks, fits, outlier option, other indices (CRI, BCI, N<sub>flex</sub>, FST), and Excel and PDF export. <a href="https://github.com/100akash/mix-test-analyzer/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Full change log</a>.</dd>
     </dl>
@@ -170,7 +182,7 @@
   </article>
 </main>
 <footer class="sitefoot">
-  <p><b>Mix Test Analyzer</b> v0.2 · Developed by Akash Bajaj, University of Illinois Urbana-Champaign · Cite as Bajaj, A. (2026), <i>Mix Test Analyzer</i> (Version 0.2)</p>
+  <p><b>Mix Test Analyzer</b> v0.3 · Developed by Akash Bajaj, University of Illinois Urbana-Champaign · Cite as Bajaj, A. (2026), <i>Mix Test Analyzer</i> (Version 0.3)</p>
   <div class="row"><p class="disclaimer">Check results against the standard before use. Not endorsed by AASHTO, ASTM or any agency.</p><p class="links"><a href="https://akashto.com" target="_blank" rel="noopener">akashto.com</a> · <a href="https://github.com/100akash/mix-test-analyzer" target="_blank" rel="noopener">Source code</a> · <a href="https://github.com/100akash/mix-test-analyzer/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changes</a> · <a href="https://akashto.com/#/contact" target="_blank" rel="noopener">Report an issue</a></p></div>
 </footer>
 </body>

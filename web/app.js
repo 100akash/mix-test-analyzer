@@ -13,7 +13,7 @@
     step: 1, specs: null, order: null,
     domain: "service", test: "ifit", soon: {}, temp: "25.0", tempUnit: "C",
     files: [], active: null, confirmed: {}, checks: {}, previewFile: null,
-    settings: {}, dimMode: "avg", dims: {}, labels: {},
+    settings: {}, dimMode: "avg", dims: {}, labels: {}, cond: {}, typed: [], typedNo: 1,  // cond and typed: TSR subsets and typed peak loads
     batch: { project: "", mix: "", date: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10), vma: "", nmas: "", binder: "", pg: "" },
     preview: null, previewBusy: false,
     run: null, manual: {}, reasons: {}, outlier: false, curveSel: "all",
@@ -21,6 +21,13 @@
     no: 1, nextNo: 2, exported: false, batches: [],  // batches: earlier batches kept for comparison this session
   };
   const spec = () => S.specs[S.test];
+  const isTSR = (t = S.test) => !!(S.specs && S.specs[t] && S.specs[t].grouped);
+  // Standard as plain text. TSR follows the standard picked for the batch.
+  const stdName = (sp, st) => (sp.standards ? sp.standards[(st || {}).tsr_std || "t283"] : sp.standard_plain || sp.standard.replace(/<[^>]+>/g, ""));
+  // Files, plus typed peak loads for TSR. Each has an id and a name.
+  const specimens = () => S.files.concat(isTSR() ? S.typed : []);
+  const typedOk = (p) => { const v = parseFloat(String(p.peak).replace(",", ".")); return isFinite(v) && v > 0; };
+  const subsetCount = () => { const sp = specimens().filter((f) => !f.typed || typedOk(f)); const c = sp.filter((f) => S.cond[f.id]).length; return { dry: sp.length - c, cond: c }; };
 
   /* ------------------------------------------------------------ helpers */
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -64,27 +71,28 @@
   function canGo(n) {
     if (n === 1) return true;
     if (n === 2) return !!S.test;
-    if (n === 3) return S.files.length > 0 && allConfirmed();
+    if (n === 3) return (S.files.length > 0 || (isTSR() && S.typed.some(typedOk))) && allConfirmed() && S.typed.every((p) => !isTSR() || typedOk(p));
     if (n === 4) return !!S.run;
     return false;
   }
   function stepState(n) {
     if (n === 1) return S.test && String(S.temp).trim() !== "" ? "done" : "todo";
     if (n === 2) {
-      if (!S.files.length || (S.seen || 1) < 2) return "todo";
+      if (!specimens().length || (S.seen || 1) < 2) return "todo";
       const bad = S.files.some((f) => { const c = S.checks[f.id]; return !c || c.error || (c.rate && c.rate.ok === false) || (c.hz && c.hz.ok === false); });
-      return allConfirmed() && !bad ? "done" : "attn";
+      const few = isTSR() && (() => { const c = subsetCount(); return c.dry < spec().min_reps || c.cond < spec().min_reps; })();
+      return allConfirmed() && canGo(3) && !bad && !few ? "done" : "attn";
     }
     if (n === 3) {
-      if (!S.files.length || (S.seen || 1) < 3) return "todo";
-      if (!S.files.every((f) => dimsReady(f.id))) return "attn";
+      if (!specimens().length || (S.seen || 1) < 3) return "todo";
+      if (!specimens().every((f) => dimsReady(f.id))) return "attn";
       return S.run ? "done" : "todo";
     }
     if (n === 4) {
       if (!S.run) return "todo";
       const { inc } = included();
       const cv = idxCov();
-      const ok = inc.filter(Boolean).length >= S.specs[S.run.test].min_reps && S.run.replicates.every((r) => !r.error && !r.warnings.length) && !(cv != null && cv > COV_FLAG);
+      const ok = enoughReps() && S.run.replicates.every((r) => !r.error && !r.warnings.length) && !(cv != null && cv > COV_FLAG);
       return ok ? "done" : "attn";
     }
     return "todo";
@@ -96,6 +104,7 @@
       let sub = "";
       if (n === 1 && st === "done") sub = `: ${esc(spec().name)}, ${esc(S.temp || "–")} °${S.tempUnit}`;
       if (n === 2 && S.files.length) sub = `: ${S.files.length} file${S.files.length === 1 ? "" : "s"}`;
+      if (n === 2 && isTSR() && S.typed.length) sub = `: ${specimens().length} specimen${specimens().length === 1 ? "" : "s"}`;
       return `<button class="step" data-go="${n}" ${cur ? 'aria-current="step"' : ""} ${canGo(n) ? "" : "disabled"} title="${STATE_TITLE[st]}">
         <span class="n ${st}">${n}</span><span>${t}${sub}</span></button>`;
     }).join("") + (S.files.length ? `<button class="stepclear" data-act="clearfiles" title="Remove all loaded files. You can undo this.">Clear files</button>` : "");
@@ -109,11 +118,14 @@
     else if (S.step === 2) {
       const gs = groups(), open = gs.findIndex(([s]) => !S.confirmed[s]);
       const bad = S.files.filter((f) => { const c = S.checks[f.id]; return c && ((c.rate && c.rate.ok === false) || (c.hz && c.hz.ok === false)); }).length;
-      if (!S.files.length) { txt = EXAMPLES[S.test] ? "Add one file per replicate, or load the example files to try the tool." : "Add one file per replicate."; btn = EXAMPLES[S.test] ? `<button class="btn small" data-act="examples">Load example files</button>` : ""; }
+      const sc = subsetCount(), few = isTSR() && (sc.dry < spec().min_reps || sc.cond < spec().min_reps);
+      if (!S.files.length && !(isTSR() && S.typed.length)) { txt = isTSR() ? "Add one file per specimen, or type peak loads below. Then tick Conditioned for each conditioned specimen." : EXAMPLES[S.test] ? "Add one file per replicate, or load the example files to try the tool." : "Add one file per replicate."; btn = EXAMPLES[S.test] ? `<button class="btn small" data-act="examples">Load example files</button>` : ""; }
       else if (open >= 0) { txt = `Check the column mapping for Format ${String.fromCharCode(65 + open)} and confirm it.`; btn = `<button class="btn primary small" data-act="gconfirm" data-sig="${esc(gs[open][0])}">Show mapping</button>`; }
-      else { txt = bad ? `Mapping confirmed. ${bad} file${bad === 1 ? " has" : "s have"} a rate or sampling warning. You can still continue.` : "Mapping confirmed and loading checks pass. Continue to processing."; btn = `<button class="btn primary small" data-go="3">Continue to processing</button>`; }
+      else if (isTSR() && !canGo(3)) { txt = "Type a peak load for each typed specimen, or remove the empty rows."; }
+      else if (few) { txt = `${sc.dry} dry and ${sc.cond} conditioned. Both standards ask for at least ${spec().min_reps} in each subset. Tick Conditioned for each conditioned specimen.`; btn = `<button class="btn small" data-go="3">Continue anyway</button>`; }
+      else { txt = bad ? `Mapping confirmed. ${bad} file${bad === 1 ? " has" : "s have"} a rate or sampling warning. You can still continue.` : isTSR() ? `${sc.dry} dry and ${sc.cond} conditioned specimens. Mapping confirmed. Continue to processing.` : "Mapping confirmed and loading checks pass. Continue to processing."; btn = `<button class="btn primary small" data-go="3">Continue to processing</button>`; }
     } else if (S.step === 3) {
-      const p = S.files.filter((f) => !dimsReady(f.id)).length;
+      const p = specimens().filter((f) => !dimsReady(f.id)).length;
       if (p) { txt = `Enter the dimensions or accept the defaults for ${p} specimen${p === 1 ? "" : "s"}.`; btn = `<button class="btn soft small" data-act="acceptall">Accept all defaults</button>`; }
       else { txt = S.batches.length && !String(S.batch.mix).trim() ? "Dimensions are in. Add a Mix ID below so this batch is easy to tell apart, then run." : "Dimensions are in. Check the fit, then run the analysis."; btn = `<button class="btn primary small" data-act="run">Run analysis</button>`; }
     } else if (S.step === 4) {
@@ -121,8 +133,9 @@
       const nW = S.run.replicates.filter((r) => r.error || (r.warnings && r.warnings.length)).length;
       const cv = idxCov();
       if (nW) txt = `${nW} replicate${nW === 1 ? " has" : "s have"} warnings. Read them in the Replicates table, then export.`;
+      else if (!enoughReps() && sp4.grouped) txt = `Fewer than ${sp4.min_reps} specimens are included in a subset. ${esc(stdName(sp4, S.run.settings))} asks for at least ${sp4.min_reps} in each. Export, or include more.`;
       else if (nI < sp4.min_reps) txt = `Only ${nI} replicate${nI === 1 ? " is" : "s are"} included. ${esc(sp4.standard_plain || sp4.standard)} asks for at least ${sp4.min_reps}. Export, or include more.`;
-      else if (cv != null && cv > COV_FLAG) txt = `All checks pass, but the ${esc(S.short[sp4.index] || sp4.index)} COV is ${cv.toFixed(1)}%. Look at the curves for an outlier, then export.`;
+      else if (cv != null && cv > COV_FLAG) txt = `All checks pass, but the ${esc(S.short[sp4.index] || sp4.index)} COV is ${cv.toFixed(1)}%${sp4.grouped ? " in a subset" : ""}. Look at the curves for an outlier, then export.`;
       else txt = "All replicates pass their checks. Review the results, then export.";
       btn = `<button class="btn primary small" data-act="export" ${S.busy ? "disabled" : ""}>${S.busy ? '<span class="busy"></span> Building files' : "Export results (.zip)"}</button>`;
       if (S.exported && !S.busy) { txt = "Results exported. To compare mixes, process another batch with the same test."; btn = `<button class="btn primary small" data-act="newbatch">Process another batch</button>`; }
@@ -158,7 +171,7 @@
         <h3>${esc(t.name)}</h3>
         <span class="std">${t.standard} · ${esc(t.geometry)}</span>
         <div class="row"><span class="chip navy">${t.control_label} · ${fmtRate(t.rate)} ${t.rate_unit}</span></div>
-        <p class="small muted">Outputs: ${outs}${k === "idealct" ? ", plus N<sub>flex</sub>." : "."}</p>
+        <p class="small muted">Outputs: ${t.grouped ? "TSR, with dry and conditioned strengths S<sub>1</sub> and S<sub>2</sub>." : outs + (k === "idealct" ? ", plus N<sub>flex</sub>." : ".")}</p>
         <span class="small" style="color:var(--navy)"><strong>Needs:</strong> ${needsText(t)}</span>
         <span class="small muted oneline" title="${esc(t.temp_note)}">${esc(t.temp_note)}</span>
         <button class="btn${cur ? " navy" : ""}" data-act="pick" data-k="${k}">${cur ? "Selected" : "Select"}</button>
@@ -232,6 +245,7 @@
   }
   const fmtRate = (r) => (r < 0.01 ? String(r) : String(+r.toFixed(3)));
   function needsText(t) {
+    if (t.grouped) return "load, or a typed peak load (time and deformation for the rate check)";
     if (t.needs.length === 1) return "load (time and LLD for the rate check)";
     const m = { time: "time", load: "load", lld: "LLD", cmod: "CMOD" };
     let s = t.needs.map((x) => m[x]).join(", ");
@@ -282,7 +296,7 @@
             <strong>Drop CSV, TXT or XLSX files here</strong><span class="small muted">Select several at once.</span>
             <div class="row"><label class="btn navy">Browse files<input type="file" id="fileinput" multiple accept=".csv,.txt,.tsv,.dat,.xlsx,.xlsm" class="hidden"></label>
             ${EXAMPLES[S.test] ? `<button class="btn" data-act="examples">Load example files</button>` : ""}</div>
-            <span class="small muted">${!EXAMPLES[S.test] ? "Example files for this test are coming soon." : ["scb", "idt"].includes(S.test) ? "Example files are synthetic curves. Mix A first, then Mix B for a second batch." : "Example files are lab records with names and dates removed. Mix A first, then Mix B for a second batch."}</span>
+            <span class="small muted">${!EXAMPLES[S.test] ? "Example files for this test are coming soon." : ["scb", "idt"].includes(S.test) ? "Example files are synthetic curves. Mix A first, then Mix B for a second batch." : isTSR() ? "Example files are lab records with names and dates removed: three dry and three conditioned specimens." : "Example files are lab records with names and dates removed. Mix A first, then Mix B for a second batch."}</span>
           </div>
           ${errs}
           ${gs.length ? `<div class="groups">${gHtml}</div>
@@ -290,15 +304,17 @@
         </section>
         <section class="card"><h3>What the tool needs for ${esc(sp.name)}</h3>
           <p class="small"><strong>Needs:</strong> ${needsText(sp)}</p>
-          <p class="small muted">${sp.control_label} at ${fmtRate(sp.rate)} ${sp.rate_unit}. Target ${esc(rateTarget(sp))}. Sampling at least ${sp.min_hz} Hz.</p>
-          ${sp.tol_note ? `<p class="small muted">${esc(sp.tol_note)}</p>` : ""}
+          <p class="small muted">${sp.control_label} at ${fmtRate(sp.rate)} ${sp.rate_unit}. Target ${esc(rateTarget(sp))}. ${sp.min_hz ? `Sampling at least ${sp.min_hz} Hz.` : "Sampling is reported. The standards set no minimum."}</p>
+          ${sp.tol_note ? `<p class="small muted">${esc(sp.tol_note)}</p>` : ""}${sp.tol_text ? `<p class="small muted">${esc(sp.tol_text)}</p>` : ""}
+          ${sp.grouped ? `<p class="small muted">Map the deformation (LVDT) column as LLD for the rate check. Tick Conditioned for each moisture-conditioned specimen. Unticked specimens are the dry subset.</p>` : ""}
           <p class="small muted">Units are read from the header or units row. When a file does not say, the tool guesses from the values and asks you to check.</p>
         </section>
       </div>
       ${S.active ? mappingCard(gs.find(([s]) => s === S.active)) : ""}
       ${S.files.length ? checksCard() : ""}
+      ${isTSR() ? typedCard() : ""}
       <div class="foot"><button class="btn" data-go="1">Back</button>
-        <span class="spacer"></span>${nReview ? `<span class="small warn">${nReview} file${nReview === 1 ? "" : "s"} need${nReview === 1 ? "s" : ""} the mapping confirmed</span>` : ""}
+        <span class="spacer"></span>${nReview ? `<span class="small warn">${nReview} file${nReview === 1 ? "" : "s"} need${nReview === 1 ? "s" : ""} the mapping confirmed</span>` : ""}${isTSR() && specimens().length ? (() => { const c = subsetCount(); return `<span class="small ${c.dry < sp.min_reps || c.cond < sp.min_reps ? "warn" : "muted"}">Dry ${c.dry} · Conditioned ${c.cond}</span>`; })() : ""}
         <button class="btn primary" data-go="3" ${canGo(3) ? "" : "disabled"}>Continue to processing</button></div>`;
   }
   function rateTarget(sp) {
@@ -337,45 +353,71 @@
     const sp = spec();
     const rows = S.files.map((f) => {
       const c = S.checks[f.id];
-      if (!c) return `<tr><td>${esc(stem(f.name))}</td><td colspan="4"><span class="busy"></span></td><td class="rm">${rmBtn(f)}</td></tr>`;
-      if (c.error) return `<tr><td>${esc(stem(f.name))}</td><td colspan="4" class="bad">${esc(c.error)}</td><td class="rm">${rmBtn(f)}</td></tr>`;
+      if (!c) return `<tr><td>${esc(stem(f.name))}</td>${sp.grouped ? condCell(f) : ""}<td colspan="4"><span class="busy"></span></td><td class="rm">${rmBtn(f)}</td></tr>`;
+      if (c.error) return `<tr><td>${esc(stem(f.name))}</td>${sp.grouped ? condCell(f) : ""}<td colspan="4" class="bad">${esc(c.error)}</td><td class="rm">${rmBtn(f)}</td></tr>`;
       const r = c.rate, hz = c.hz;
       const rt0 = r.value == null ? `<span class="muted">${esc(r.text || "–")}</span>` : `<span class="${r.ok ? "ok" : "bad"}">${r.ok ? "✓" : "✗"} ${fmtSig(r.value, 4)} ${sp.rate_unit}</span>`;
-      const hzt = hz.value == null ? `<span class="muted">${r.text === "No time column" ? "Not checked" : "–"}</span>` : `<span class="${hz.ok ? "ok" : "bad"}">${hz.ok ? "✓" : "✗"} ${fmt(hz.value, 1)} Hz</span>`;
+      const hzt = hz.value == null ? `<span class="muted">${r.text === "No time column" ? "Not checked" : "–"}</span>` : hz.ok == null ? `<span class="muted">${fmt(hz.value, 1)} Hz</span>` : `<span class="${hz.ok ? "ok" : "bad"}">${hz.ok ? "✓" : "✗"} ${fmt(hz.value, 1)} Hz</span>`;
       const rt = rt0;
-      return `<tr><td>${esc(stem(f.name))}</td><td style="white-space:nowrap">${rt}</td><td class="small muted">${esc(rateTarget(sp))}</td><td style="white-space:nowrap">${hzt}</td><td class="small">${esc(c.segment)}${c.missing && c.missing.length ? ` · <span class="warn">missing ${c.missing.join(", ")}</span>` : ""}</td><td class="rm">${rmBtn(f)}</td></tr>`;
+      return `<tr><td>${esc(stem(f.name))}</td>${sp.grouped ? condCell(f) : ""}<td style="white-space:nowrap">${rt}</td><td class="small muted">${esc(rateTarget(sp))}</td><td style="white-space:nowrap">${hzt}</td><td class="small">${esc(c.segment)}${c.missing && c.missing.length ? ` · <span class="warn">missing ${c.missing.join(", ")}</span>` : ""}</td><td class="rm">${rmBtn(f)}</td></tr>`;
     }).join("");
     if (!S.previewFile || !S.files.find((f) => f.id === S.previewFile)) S.previewFile = S.files[0].id;
     const pc = S.checks[S.previewFile];
     afterFns.push(() => {});
     return `<div class="grid2">
       <section class="card"><h3>${mark(S.files.every((f) => { const c = S.checks[f.id]; return c && !c.error && c.rate.ok !== false && c.hz.ok !== false && c.rate.text !== "No time column"; }) ? "done" : "attn")}Loading checks</h3>
-        <div class="tblwrap"><table class="tbl"><thead><tr><th>File</th><th>${sp.control === "cmod" ? "CMOD" : "LLD"} rate ${help(HELP.rate)}</th><th>Target</th><th>Sampling</th><th>Segment</th><th class="rm"><span class="sr">Remove</span></th></tr></thead><tbody>${rows}</tbody></table></div>
-        <p class="small muted">Rate is a line fit of ${sp.control === "cmod" ? "CMOD" : "LLD"} vs. time from 25% of peak (rising) to the ${sp.end_load} kN cut-off${S.test === "dct" ? " (D7313 uses the slope of CMOD vs. time over the whole record)" : ""}. Checks warn only. They never block a run.</p>
+        <div class="tblwrap"><table class="tbl"><thead><tr><th>File</th>${sp.grouped ? "<th>Subset</th>" : ""}<th>${sp.control === "cmod" ? "CMOD" : sp.grouped ? "Deformation" : "LLD"} rate ${help(HELP.rate)}</th><th>Target</th><th>Sampling</th><th>Segment</th><th class="rm"><span class="sr">Remove</span></th></tr></thead><tbody>${rows}</tbody></table></div>
+        ${sp.grouped ? `<p class="small muted">Tick Conditioned for each moisture-conditioned specimen. Unticked specimens are the dry subset.</p>` : ""}
+        <p class="small muted">Rate is a line fit of ${sp.control === "cmod" ? "CMOD" : sp.grouped ? "deformation (the column mapped as LLD)" : "LLD"} vs. time from 25% of peak (rising) to the ${sp.end_load} kN cut-off${S.test === "dct" ? " (D7313 uses the slope of CMOD vs. time over the whole record)" : ""}. Checks warn only. They never block a run.</p>
       </section>
       <section class="card"><div class="row"><h3>Preview</h3><span class="spacer"></span>
         <div class="tabs">${S.files.map((f) => `<button data-act="pfile" data-id="${f.id}" aria-pressed="${f.id === S.previewFile}">${esc(stem(f.name))}</button>`).join("")}</div></div>
-        ${pc && pc.plot ? plotSVG({ series: [{ cls: "raw", pts: pc.plot, name: "Recorded" }], x: S.test === "dct" ? "CMOD (mm), zeroed at the start load" : "LLD (mm), zeroed at the start load", y: "Load (kN)" }, { h: 300, band: pc.trim }) : '<p class="muted small">Pick the columns to see the curve.</p>'}
+        ${pc && pc.plot ? plotSVG({ series: [{ cls: "raw", pts: pc.plot, name: "Recorded" }], x: S.test === "dct" ? "CMOD (mm), zeroed at the start load" : isTSR() ? "Deformation (mm), zeroed at the start load" : "LLD (mm), zeroed at the start load", y: "Load (kN)" }, { h: 300, band: pc.trim }) : '<p class="muted small">Pick the columns to see the curve.</p>'}
         <p class="small muted">Shaded: the part kept after the start and end trims.</p>
       </section></div>`;
+  }
+
+  const condCell = (f) => `<td><label class="condchk"><input type="checkbox" data-act="condchk" data-id="${esc(f.id)}" ${S.cond[f.id] ? "checked" : ""}><span>Conditioned</span></label></td>`;
+  // TSR: specimens with only a peak load recorded
+  function typedCard() {
+    const U = [["kn", "kN"], ["n", "N"], ["lbf", "lbf"]];
+    const rows = S.typed.map((p) => `<tr><td><input type="text" data-label="${esc(p.id)}" value="${esc(label(p))}" style="width:120px" aria-label="Specimen name"></td>
+      <td><input type="text" inputmode="decimal" class="num${typedOk(p) || p.peak === "" ? "" : " bad"}" data-peak="${esc(p.id)}" value="${esc(p.peak)}" placeholder="peak" aria-label="Peak load for ${esc(label(p))}"></td>
+      <td><div class="seg" role="group" aria-label="Unit">${U.map(([v, l]) => `<button data-act="punit" data-id="${esc(p.id)}" data-v="${v}" aria-pressed="${p.unit === v}">${l}</button>`).join("")}</div></td>
+      ${condCell(p)}<td class="rm"><button class="x" type="button" data-act="rmtyped" data-id="${esc(p.id)}" title="Remove this row" aria-label="Remove ${esc(label(p))}">✕</button></td></tr>`).join("");
+    return `<section class="card"><div class="row"><h3>Peak loads typed in</h3><span class="spacer"></span><span class="small muted">Optional. For specimens with only a peak load recorded.</span></div>
+      ${S.typed.length ? `<div class="tblwrap"><table class="tbl"><thead><tr><th>Specimen</th><th>Peak load</th><th>Unit</th><th>Subset</th><th class="rm"><span class="sr">Remove</span></th></tr></thead><tbody>${rows}</tbody></table></div>` : ""}
+      <div class="row"><button class="btn soft small" data-act="addtyped">+ Add a specimen</button><span class="small muted">Typed specimens have no curve, so their loading rate is not checked.</span></div>
+    </section>`;
   }
 
   /* ------------------------------------------------------------ step 3: process */
   function defaultsFor(test) {
     const t = S.specs[test];
-    return { mode: t.mode, start_load: t.start_load, end_load: t.end_load, seating: t.seating, tare: false, poisson: "fixed", mu: 0.35, mix: "design", window: 0.15, av7: false };
+    const d = { mode: t.mode, start_load: t.start_load, end_load: t.end_load, seating: t.seating, tare: false, poisson: "fixed", mu: 0.35, mix: "design", window: 0.15, av7: false };
+    if (t.grouped) Object.assign(d, { tsr_std: "t283", cond: "ft60", cond_text: "" });
+    return d;
   }
   function viewProcess() {
     const sp = spec(), st = S.settings;
-    const std = sp.standard_plain || sp.standard;
+    const std = stdName(sp, st);
     const dev = [];
     const d = defaultsFor(S.test);
+    if (sp.grouped && (st.cond === "other" || (st.tsr_std === "t283" && st.cond === "w60"))) dev.push("conditioning");
     if (st.mode !== d.mode) dev.push("data mode");
     if (+st.start_load !== d.start_load || +st.end_load !== d.end_load) dev.push("trim");
     if (st.seating !== d.seating) dev.push("seating energy");
     if (st.tare) dev.push("load tare");
     const fitTests = ["ifit", "idealct", "donut", "dct"];
-    const settings = `<section class="card"><h3>${mark(dev.length ? "attn" : "done")}Settings</h3>
+    const tsrSet = !sp.grouped ? "" : `<div class="stack" style="gap:6px"><span class="label">Standard</span>
+        <div class="seg" role="group" aria-label="Standard">${Object.entries(sp.standards).map(([k, l]) => `<button data-act="tsrstd" data-v="${k}" aria-pressed="${st.tsr_std === k}">${esc(l)}</button>`).join("")}</div>
+        <span class="small muted">${st.tsr_std === "t283" ? "TSR = S<sub>2</sub>/S<sub>1</sub>, to two decimals." : "TSR = 100 S<sub>2</sub>/S<sub>1</sub>, in %."} Specimens are tested at 25 °C.</span></div>
+      <div class="stack" style="gap:6px"><span class="label">Conditioning (this batch)</span>
+        <div class="seg wrap" role="group" aria-label="Conditioning">${Object.entries(S.tsrCond).map(([k, l]) => `<button data-act="condmode" data-v="${k}" aria-pressed="${st.cond === k}">${esc(l)}</button>`).join("")}</div>
+        ${st.cond === "other" ? `<input type="text" data-set="cond_text" value="${esc(st.cond_text || "")}" placeholder="Describe the conditioning" aria-label="Conditioning used" maxlength="200">` : ""}
+        <span class="small muted">${st.tsr_std === "t283" ? "T 283 includes one freeze-thaw cycle before 24 h at 60 °C. Another option is noted in the report." : "D4867 conditions 24 h at 60 °C. A freeze-thaw cycle is optional (Note 7) and is noted in the report."}</span></div>
+      <div class="stack" style="gap:6px"><span class="label">Rate check</span><span class="small">Deformation, ${esc(rateTarget(sp))}. ${esc(sp.tol_text || "")}</span></div>`;
+    const settings = `<section class="card"><h3>${mark(dev.length ? "attn" : "done")}Settings</h3>${tsrSet}
       ${fitTests.includes(S.test) ? `<div class="stack" style="gap:6px"><span class="label">Data mode ${help(HELP.mode)}</span>
         <div class="seg" role="group"><button data-act="mode" data-v="fitted" aria-pressed="${st.mode === "fitted"}">Fitted</button><button data-act="mode" data-v="raw" aria-pressed="${st.mode === "raw"}">Raw</button></div>
         <span class="small muted">${sp.fit_note}</span></div>` : `<div class="stack" style="gap:6px"><span class="label">Data mode</span><span class="small">Raw data. ${sp.fit_note}</span></div>`}
@@ -395,10 +437,10 @@
     </section>`;
     const pv = S.preview;
     const pf = S.files.find((f) => f.id === S.previewFile) || S.files[0];
-    S.previewFile = pf.id;
-    let pvHtml = '<p class="muted small"><span class="busy"></span> Fitting…</p>';
+    S.previewFile = pf ? pf.id : null;
+    let pvHtml = pf ? '<p class="muted small"><span class="busy"></span> Fitting…</p>' : '<p class="muted small">Typed peaks have no curve to preview.</p>';
     if (pv && pv.error) pvHtml = `<div class="notice err">${esc(pv.error)}</div>`;
-    else if (pv && !S.previewBusy) {
+    else if (pv && pf && !S.previewBusy) {
       const o = pv.outputs;
       const chips = [];
       if (fin(o.r2_pre)) chips.push(`<span class="chip ${o.r2_pre >= 0.997 ? "ok" : "warn"}">${o.r2_pre >= 0.997 ? "✓" : "!"} Pre-peak R² ${fmt(o.r2_pre, 4)}</span>`);
@@ -408,7 +450,7 @@
       pvHtml = plotSVG(pv.plot, { h: 330 }) + legend(pv.plot) + `<div class="row">${chips.join("")}</div>` +
         (pv.warnings.length ? `<div class="notice"><ul>${pv.warnings.map((w) => `<li>${w}</li>`).join("")}</ul></div>` : "") +
         (pv.notes.length ? `<p class="small muted">${pv.notes.join(" ")}</p>` : "") +
-        `<p class="small muted">Preview uses this replicate's current dimensions${dimsReady(pf.id) ? "" : " (defaults until confirmed)"}.</p>`;
+        `<p class="small muted">Preview uses this ${sp.grouped ? "specimen" : "replicate"}'s current dimensions${dimsReady(pf.id) ? "" : " (defaults until confirmed)"}.</p>`;
     }
     const preview = `<section class="card"><div class="row"><h3>${mark(pv && pv.outputs && !pv.warnings.length ? "done" : pv && (pv.error || (pv.warnings && pv.warnings.length)) ? "attn" : "todo")}Fit preview</h3><span class="spacer"></span>
       <div class="tabs">${S.files.map((f) => `<button data-act="pv" data-id="${f.id}" aria-pressed="${f.id === S.previewFile}">${esc(label(f))}</button>`).join("")}</div></div>${pvHtml}</section>`;
@@ -419,17 +461,18 @@
         <label class="f">Test temperature (°${S.tempUnit})<input type="text" inputmode="decimal" id="temp2" value="${esc(S.temp)}"></label>
         ${bf("vma", "Design VMA (%)")}${bf("nmas", "NMAS (mm)")}${bf("binder", "Binder content (%)")}${bf("pg", "Binder PG", "e.g. 64-22")}
       </div></section>`;
-    const ready = S.files.every((f) => dimsReady(f.id));
-    const pending = S.files.filter((f) => !dimsReady(f.id)).length;
+    const ready = specimens().every((f) => dimsReady(f.id));
+    const pending = specimens().filter((f) => !dimsReady(f.id)).length;
     const checks = S.files.map((f) => S.checks[f.id]).filter(Boolean);
     const badChecks = checks.filter((c) => (c.rate && c.rate.ok === false) || (c.hz && c.hz.ok === false)).length;
     const runCard = `<section class="card navy"><ul class="small checklist">
-        <li class="ok">✓ ${S.files.length} file${S.files.length === 1 ? "" : "s"} mapped</li>
+        <li class="ok">✓ ${S.files.length} file${S.files.length === 1 ? "" : "s"} mapped${sp.grouped && S.typed.length ? `, ${S.typed.length} typed peak${S.typed.length === 1 ? "" : "s"}` : ""}</li>
+        ${sp.grouped ? (() => { const c = subsetCount(); return `<li class="${c.dry < sp.min_reps || c.cond < sp.min_reps ? "warn" : "ok"}">${c.dry < sp.min_reps || c.cond < sp.min_reps ? "!" : "✓"} ${c.dry} dry, ${c.cond} conditioned</li>`; })() : ""}
         <li class="${dev.length ? "warn" : "ok"}">${dev.length ? "! Settings differ from " + std : "✓ Settings follow " + std}</li>
         ${badChecks ? `<li class="warn">! ${badChecks} file${badChecks === 1 ? "" : "s"} with a rate or sampling warning</li>` : ""}
         ${pending ? `<li class="warn">! ${pending} specimen${pending === 1 ? "" : "s"} still show grey defaults. Type values or accept the defaults to run.</li>` : '<li class="ok">✓ Dimensions entered</li>'}</ul>
-      <button class="btn primary run" data-act="run" ${ready && !S.busy ? "" : "disabled"}>${S.busy ? '<span class="busy"></span> Running' : `Run analysis · ${S.files.length} replicate${S.files.length === 1 ? "" : "s"}`}</button></section>`;
-    return `<section class="stack"><h1>Process</h1><p class="lead">Check the settings, look at the fit, enter specimen details, then run. Defaults follow ${std}. Anything you change from the standard is flagged in the report.</p></section>
+      <button class="btn primary run" data-act="run" ${ready && !S.busy ? "" : "disabled"}>${S.busy ? '<span class="busy"></span> Running' : `Run analysis · ${specimens().length} ${sp.grouped ? "specimen" : "replicate"}${specimens().length === 1 ? "" : "s"}`}</button></section>`;
+    return `<section class="stack"><h1>Process</h1><p class="lead">${sp.grouped ? "Pick the standard and conditioning, enter the specimen details, then run." : "Check the settings, look at the fit, enter specimen details, then run."} Defaults follow ${std}. Anything you change from the standard is flagged in the report.</p></section>
       <div class="grid-side narrow">${preview}${settings}</div>
       ${batch}${dimsCard()}${runCard}
       <div class="foot"><button class="btn" data-go="2">Back</button></div>`;
@@ -447,6 +490,7 @@
       if (!row[d.key]) row[d.key] = { vals: Array(d.readings || 1).fill(""), ok: false };
     });
     if (!row.av) row.av = { vals: [""], ok: true };
+    if (!row.x) row.x = {};  // TSR: optional saturation, swell, damage; row.cracked
     return row;
   }
   function dimValue(fid, d) {
@@ -474,12 +518,24 @@
     });
     const av = parseFloat(dimRow(fid).av.vals[0]);
     if (isFinite(av)) out.av = av;
+    if (isTSR()) {
+      const row = dimRow(fid);
+      S.tsrExtras.forEach((x) => { if (x.key === "av") return; const v = parseFloat(String(row.x[x.key] || "").replace(",", ".")); if (isFinite(v)) out[x.key] = v; });
+      out.cond = !!S.cond[fid]; out.cracked = !!row.cracked;
+    }
     return out;
   }
+  const inRange = (d, v) => v == null || (v >= d.lo && v <= d.hi) || (d.alt && v >= d.alt[0] && v <= d.alt[1]);
+  // TSR entries shown for the picked standard. Swell after partial saturation is a D4867 item.
+  const tsrExtras = () => S.tsrExtras.filter((x) => x.key !== "av" && (!x.std || x.std === S.settings.tsr_std));
+  const subsetChip = (cond) => `<span class="chip ${cond ? "cond" : "dry"}">${cond ? "Conditioned" : "Dry"}</span>`;
+  const EXT_SHORT = { sat_p: "Sat. after partial", sat_c: "Sat. after cond.", swell_p: "Swell after partial", swell_c: "Swell after cond.", damage: "Damage 0 to 5" };
   function dimsCard() {
     const sp = spec();
-    const head = sp.dims.map((d) => `<th class="n">${esc(d.label)} (${d.unit})</th>`).join("") + "<th class='n'>Air voids (%)</th><th>Check</th><th class='rm'><span class='sr'>Remove</span></th>";
-    const rows = S.files.map((f) => {
+    const ext = sp.grouped ? tsrExtras() : [];
+    const head = (sp.grouped ? "<th>Subset</th>" : "") + sp.dims.map((d) => `<th class="n">${esc(d.label)} (${d.unit})</th>`).join("") + "<th class='n'>Air voids (%)</th>"
+      + ext.map((x) => `<th class="n" title="${esc(x.label)}">${esc(EXT_SHORT[x.key] || x.label)}${x.unit ? ` (${x.unit})` : ""}</th>`).join("") + (sp.grouped ? "<th>Cracked aggregate</th>" : "") + "<th>Check</th><th class='rm'><span class='sr'>Remove</span></th>";
+    const rows = specimens().map((f) => {
       const row = dimRow(f.id);
       const cells = sp.dims.map((d) => {
         if (d.derived) {
@@ -500,16 +556,21 @@
       }).join("");
       const ready = dimsReady(f.id);
       const dv = dimsFor(f.id);
-      const bad = sp.dims.filter((d) => d.lo != null && dv[d.key] != null && (dv[d.key] < d.lo || dv[d.key] > d.hi));
+      const bad = sp.dims.filter((d) => d.lo != null && !inRange(d, dv[d.key]));
       const chk = !ready ? `<button class="btn soft small" data-act="acceptrow" data-id="${f.id}">Accept defaults</button>` :
         bad.length ? `<span class="warn small">! ${bad.map((d) => d.key).join(", ")} outside ${esc(sp.standard_plain || sp.standard.replace(/<[^>]+>/g, ""))}</span>` : `<span class="ok small">✓ Within ${esc(sp.standard_plain || sp.standard.replace(/<[^>]+>/g, ""))}</span>`;
-      return `<tr><td><input type="text" data-label="${f.id}" value="${esc(label(f))}" style="width:150px" aria-label="Specimen name"><div class="small muted">${esc(f.name)}</div></td>${cells}
-        <td class="n"><input type="text" inputmode="decimal" class="num" data-av="${f.id}" value="${esc(row.av.vals[0])}" placeholder="optional"></td><td>${chk}</td><td class="rm">${rmBtn(f)}</td></tr>`;
+      const extCells = ext.map((x) => x.who === "cond" && !S.cond[f.id] ? `<td class="n muted">–</td>`
+        : `<td class="n"><input type="text" inputmode="decimal" class="num" data-ext="${f.id}" data-k="${x.key}" value="${esc(row.x[x.key] || "")}" placeholder="optional" aria-label="${esc(x.label)} for ${esc(label(f))}"></td>`).join("");
+      return `<tr><td><input type="text" data-label="${f.id}" value="${esc(label(f))}" style="width:150px" aria-label="Specimen name"><div class="small muted">${esc(f.typed ? "Typed peak" : f.name)}</div></td>${sp.grouped ? `<td>${subsetChip(S.cond[f.id])}</td>` : ""}${cells}
+        <td class="n"><input type="text" inputmode="decimal" class="num" data-av="${f.id}" value="${esc(row.av.vals[0])}" placeholder="optional"></td>${extCells}
+        ${sp.grouped ? `<td><label class="condchk"><input type="checkbox" data-act="cracked" data-id="${f.id}" ${row.cracked ? "checked" : ""}><span>Seen</span></label></td>` : ""}
+        <td>${chk}</td><td class="rm">${f.typed ? `<button class="x" type="button" data-act="rmtyped" data-id="${esc(f.id)}" title="Remove this row" aria-label="Remove ${esc(label(f))}">✕</button>` : rmBtn(f)}</td></tr>`;
     }).join("");
-    return `<section class="card"><div class="row"><h3>${mark(S.files.every((f) => dimsReady(f.id)) ? "done" : "attn")}Specimen dimensions</h3><span class="spacer"></span>
+    return `<section class="card"><div class="row"><h3>${mark(specimens().every((f) => dimsReady(f.id)) ? "done" : "attn")}${sp.grouped ? "Specimens" : "Specimen dimensions"}</h3><span class="spacer"></span>
         <div class="seg" role="group"><button data-act="dimmode" data-v="avg" aria-pressed="${S.dimMode === "avg"}">Averaged values</button><button data-act="dimmode" data-v="ind" aria-pressed="${S.dimMode === "ind"}">Individual readings</button></div>
-        <button class="btn small" data-act="paste">Paste from Excel</button>${S.files.every((f) => dimsReady(f.id)) ? "" : '<button class="btn soft small" data-act="acceptall">Accept all defaults</button>'}</div>
-      <div class="tblwrap"><table class="tbl"><thead><tr><th>Specimen</th>${head}</tr></thead><tbody>${rows}</tbody></table></div>
+        <button class="btn small" data-act="paste">Paste from Excel</button>${specimens().every((f) => dimsReady(f.id)) ? "" : '<button class="btn soft small" data-act="acceptall">Accept all defaults</button>'}</div>
+      <div class="tblwrap"><table class="tbl${sp.grouped ? " wide" : ""}"><thead><tr><th>Specimen</th>${head}</tr></thead><tbody>${rows}</tbody></table></div>
+      ${sp.grouped ? `<p class="small muted">Air voids, saturation, swell and damage are optional. They go into the report. Air voids outside 7.0 ± 0.5% and saturation after partial saturation outside 70 to 80% are flagged, not removed. Visual damage uses the 0 to 5 scale.</p>` : ""}
       <p class="small muted">Grey values are nominals. Type a value or accept the default for each specimen. ${esc(sp.dims_note)}${sp.dims.some((d) => d.derived) ? " Ligament fills from r − a unless you measured it." : ""}${S.dimMode === "ind" ? " Individual readings are averaged." : ""}</p>
     </section>`;
   }
@@ -520,22 +581,25 @@
     const sp = S.specs[b.run.test];
     const inc = reps.map((r) => !r.error && b.manual[r.id] !== false);
     const why = reps.map((r) => (r.error ? "could not be processed" : b.manual[r.id] === false ? (b.reasons[r.id] || "excluded by hand") : ""));
-    if (b.outlier) {
-      const idx = reps.map((r, i) => (inc[i] && r.outputs && fin(r.outputs[sp.index]) ? i : -1)).filter((i) => i >= 0);
-      if (idx.length >= 2) {
+    // TSR drops one outlier in each subset, only where the subset has at least 3 included specimens.
+    const groups = sp.grouped ? [false, true] : [null];
+    if (b.outlier) groups.forEach((g) => {
+      const idx = reps.map((r, i) => (inc[i] && r.outputs && fin(r.outputs[sp.index]) && (g == null || !!r.cond === g) ? i : -1)).filter((i) => i >= 0);
+      if (idx.length >= (g == null ? 2 : 3)) {
         const vals = idx.map((i) => reps[i].outputs[sp.index]);
         const m = vals.reduce((a, b) => a + b, 0) / vals.length;
         let far = idx[0], best = -1;
         idx.forEach((i) => { const d = Math.abs(reps[i].outputs[sp.index] - m); if (d > best) { best = d; far = i; } });
         inc[far] = false; why[far] = "outlier rule";
       }
-    }
+    });
     return { inc, why };
   }
   const COV_FLAG = 25;  // tool choice, not a limit from the standards
   function idxCov() {
     if (!S.run) return null;
     const sp = S.specs[S.run.test], { inc } = included();
+    if (sp.grouped) { const t = tsrSum(S); const c = [t.dry.cov, t.cond.cov].filter((v) => v != null); return c.length ? Math.max(...c) : null; }
     const s = stats(S.run.replicates.map((r, i) => (inc[i] && r.outputs ? r.outputs[sp.index] : null)));
     return s.cov;
   }
@@ -547,6 +611,27 @@
     const sd = n > 1 ? Math.sqrt(a.reduce((x, y) => x + (y - mean) ** 2, 0) / (n - 1)) : null;
     return { n, mean, sd, cov: sd != null && mean ? (100 * sd) / Math.abs(mean) : null };
   }
+  // TSR: S1 (dry) and S2 (conditioned) from the included specimens. Mirrors methods.tsr_summary in the engine.
+  function tsrSum(b) {
+    const reps = b.run.replicates, { inc } = included(b), out = {};
+    [["dry", false], ["cond", true]].forEach(([g, c]) => {
+      const sel = reps.filter((r, i) => inc[i] && r.outputs && !!r.cond === c);
+      const st = stats(sel.map((r) => r.outputs.ITS));
+      const avg = (k) => { const a = sel.map((r) => r.dims && r.dims[k]).filter(fin); return a.length ? a.reduce((x, y) => x + y, 0) / a.length : null; };
+      out[g] = { ...st, av: avg("av"), sat_p: avg("sat_p"), sat_c: avg("sat_c"), swell_p: avg("swell_p"), swell_c: avg("swell_c"), damage: avg("damage"), cracked: sel.filter((r) => r.dims && r.dims.cracked).length };
+    });
+    const std = b.run.settings.tsr_std || "t283";
+    const ratio = out.dry.n && out.cond.n && out.dry.mean > 0 ? out.cond.mean / out.dry.mean : null;
+    out.ratio = ratio; out.std = std;
+    out.value = ratio == null ? null : std === "t283" ? Math.round(ratio * 100 + 1e-9) / 100 : 100 * ratio;
+    out.text = ratio == null ? "–" : std === "t283" ? out.value.toFixed(2) : out.value.toFixed(1) + "%";
+    return out;
+  }
+  function enoughReps(b = S) {
+    const sp = S.specs[b.run.test];
+    if (sp.grouped) { const t = tsrSum(b); return t.dry.n >= sp.min_reps && t.cond.n >= sp.min_reps; }
+    return included(b).inc.filter(Boolean).length >= sp.min_reps;
+  }
   function fmtOut(o, v) { return o.sci && fin(v) ? Number(v.toPrecision(3)).toExponential(2).replace("e+", "e") : fmt(v, o.dp); }
   function viewResults() {
     const run = S.run, sp = S.specs[run.test];
@@ -554,14 +639,23 @@
     const { inc, why } = included();
     const nInc = inc.filter(Boolean).length;
     const st = run.settings;
-    const std = sp.standard_plain || sp.standard;
+    const std = stdName(sp, st);
+    const G = !!sp.grouped, T = G ? tsrSum(S) : null;
     const chips = [`<span class="chip navy">${st.mode === "fitted" ? "Fitted" : "Raw"}${["ifit", "idealct", "donut"].includes(run.test) && st.mode === "fitted" ? ` (${esc(std)})` : ""}</span>`];
     if (["ifit", "scb"].includes(run.test)) chips.push(`<span class="chip">${st.seating ? "Seating energy added" : "No seating energy"}</span>`);
     chips.push(`<span class="chip">Load tare ${st.tare ? "on" : "off"}</span>`, `<span class="chip">Trim ${st.start_load} / ${st.end_load} kN</span>`, `<span class="chip">Zero at start load</span>`);
     if (run.test === "idealct") chips.push(`<span class="chip">μ ${st.poisson === "fixed" ? "fixed 0.35" : "from S<sub>c</sub>, " + (st.mix === "design" ? "N<sub>design</sub>" : "7% AV")}</span>`);
     const allChecks = reps.every((r) => r.checks && r.checks.rate.ok !== false && r.checks.hz.ok !== false);
-    const unchecked = reps.some((r) => r.checks && (r.checks.rate.ok == null || r.checks.hz.ok == null));
-    const tiles = sp.outputs.filter((o) => o.main).map((o, k) => {
+    const unchecked = reps.some((r) => r.checks && (r.checks.rate.ok == null || (sp.min_hz && r.checks.hz.ok == null)));
+    const fx = (v, dp = 1) => (fin(v) ? v.toFixed(dp) : null);
+    const extra = (g) => [fx(g.av) && `air voids ${fx(g.av)}%`, fx(g.sat_p) && `saturation ${fx(g.sat_p)}%`].filter(Boolean).join(" · ");
+    const tiles = G ? `<div class="tile lead1"><span class="label">Tensile strength ratio</span>
+        <span class="v">${T.text}</span>
+        <span class="s">${T.std === "t283" ? "S<sub>2</sub>/S<sub>1</sub>, two decimals (T 283)" : "100 S<sub>2</sub>/S<sub>1</sub> (D4867)"}</span></div>
+      ${[["dry", "Dry strength S<sub>1</sub>"], ["cond", "Conditioned strength S<sub>2</sub>"]].map(([g, l]) => `<div class="tile ${g}"><span class="label">${l}</span>
+        <span class="v">${fmt(T[g].mean, 0)}<span class="u">kPa</span></span>
+        <span class="s">COV ${T[g].cov == null ? "–" : T[g].cov.toFixed(1) + "%"} · n = ${T[g].n}${extra(T[g]) ? " · " + extra(T[g]) : ""}</span></div>`).join("")}`
+      : sp.outputs.filter((o) => o.main).map((o, k) => {
       const s = stats(reps.map((r, i) => (inc[i] && r.outputs ? r.outputs[o.key] : null)));
       const sAll = stats(reps.map((r) => (r.outputs ? r.outputs[o.key] : null)));
       return `<div class="tile${k === 0 ? " lead1" : ""}"><span class="label">${o.label}</span>
@@ -573,60 +667,71 @@
       const s = stats(reps.map((r, i) => (inc[i] && r.outputs ? r.outputs[o.key] : null)));
       return `<div><dt>${o.label}</dt><dd>${fmtOut(o, s.mean)} ${o.unit}${s.cov != null ? ` <span class="muted small">· COV ${s.cov.toFixed(1)}%</span>` : ""}</dd></div>`;
     };
-    const more = sp.outputs.filter((o) => !o.main && !o.other).map(moreItem).join("");
+    const more = G ? "" : sp.outputs.filter((o) => !o.main && !o.other).map(moreItem).join("");
     const others = sp.outputs.filter((o) => o.other).map(moreItem).join("");
     const keys = sp.table;
     const olab = Object.fromEntries(sp.outputs.map((o) => [o.key, o]));
     const dimKeys = sp.dims.filter((d) => ["t", "B", "lig", "D"].includes(d.key)).slice(0, 2);
-    const rows = reps.map((r, i) => {
-      if (r.error) return `<tr class="off"><td><input type="checkbox" disabled></td><td>${esc(r.label)}</td><td colspan="${dimKeys.length + keys.length + 2}" class="bad">${esc(r.error)}</td></tr>`;
+    // TSR: optional entries that were filled for at least one specimen
+    const gx = G ? [["av", "AV %"], ["sat_p", "Sat. %"], ["damage", "Damage"]].filter(([k]) => reps.some((r) => r.dims && fin(r.dims[k]))) : [];
+    const order = G ? reps.map((r, i) => i).sort((a, b) => (!!reps[a].cond - !!reps[b].cond) || a - b) : reps.map((r, i) => i);
+    const rows = order.map((i) => {
+      const r = reps[i];
+      if (r.error) return `<tr class="off"><td><input type="checkbox" disabled></td><td>${esc(r.label)}</td>${G ? `<td>${subsetChip(r.cond)}</td>` : ""}<td colspan="${dimKeys.length + keys.length + gx.length + 2}" class="bad">${esc(r.error)}</td></tr>`;
       const c = r.checks;
       const ck = [["Rate", c.rate.ok], ["Hz", c.hz.ok], ["Dims", c.dims.ok], ["Fit", c.fit.ok]].filter(([, v]) => v !== null && v !== undefined)
-        .map(([n, v]) => `<span class="${v ? "ok" : "bad"}">${v ? "✓" : "✗"} ${n}</span>`).join(" ");
+        .map(([n, v]) => `<span class="${v ? "ok" : "bad"}">${v ? "✓" : "✗"} ${n}</span>`).join(" ") + (r.typed ? ' <span class="muted">Typed peak, not checked</span>' : "");
       return `<tr class="${inc[i] ? "" : "off"}"><td><input type="checkbox" data-act="inc" data-id="${r.id}" ${S.manual[r.id] === false ? "" : "checked"} aria-label="Include ${esc(r.label)}"></td>
-        <td style="white-space:nowrap"><strong>${esc(r.label)}</strong></td>${dimKeys.map((d) => `<td class="n">${fmt(r.dims[d.key], 1)}</td>`).join("")}
-        ${keys.map((k) => `<td class="n">${fmtOut(olab[k], r.outputs[k])}</td>`).join("")}
+        <td style="white-space:nowrap"><strong>${esc(r.label)}</strong>${r.typed ? ' <span class="small muted">typed</span>' : ""}</td>${G ? `<td>${subsetChip(r.cond)}</td>` : ""}${dimKeys.map((d) => `<td class="n">${fmt(r.dims[d.key], 1)}</td>`).join("")}
+        ${keys.map((k) => `<td class="n">${fmtOut(olab[k], r.outputs[k])}</td>`).join("")}${gx.map(([k]) => `<td class="n">${fin(r.dims[k]) ? +r.dims[k].toFixed(1) : ""}</td>`).join("")}
         <td class="small">${ck}${r.warnings.length ? ` <span class="warn" title="${esc(r.warnings.map((w) => w.replace(/<[^>]+>/g, "")).join("\n"))}">! ${r.warnings.length} warning${r.warnings.length === 1 ? "" : "s"}</span>` : ""}</td>
         <td class="small">${inc[i] ? "Included" : `<span class="warn">Excluded · ${esc(why[i])}</span>`}</td></tr>`;
     }).join("");
     const warnList = reps.filter((r) => r.warnings && r.warnings.length).map((r) => `<li><strong>${esc(r.label)}:</strong> ${r.warnings.join(" ")}</li>`).join("");
     const cur = S.curveSel;
-    const curveIds = ["all", ...reps.filter((r) => !r.error).map((r) => r.id)];
+    const curveIds = ["all", ...reps.filter((r) => !r.error && r.plot.series.length).map((r) => r.id)];
     let curve;
     if (cur === "all") {
-      const series = reps.filter((r) => !r.error).map((r, k) => {
+      const series = reps.filter((r) => !r.error && r.plot.series.length).map((r, k) => {
         const i = reps.indexOf(r);
         const s = r.plot.series.find((q) => q.cls === "fit" && q.pts.length && q.pts[0][0] < 0.05 * q.pts[q.pts.length - 1][0]) || r.plot.series[0];
-        return { cls: inc[i] ? "c" + (k % 6) : "excl", pts: s.pts, name: r.label + (inc[i] ? "" : " (excluded)") };
+        return { cls: inc[i] ? (G ? (r.cond ? "c1" : "c0") : "c" + (k % 6)) : "excl", pts: s.pts, name: r.label + (G ? (r.cond ? " (conditioned)" : " (dry)") : "") + (inc[i] ? "" : " (excluded)") };
       });
-      curve = plotSVG({ series, x: reps.find((r) => !r.error).plot.x, y: "Load (kN)" }, { h: 340, lines: true }) + legend({ series });
+      const first = reps.find((r) => !r.error);
+      curve = plotSVG({ series, x: first ? first.plot.x : "", y: "Load (kN)" }, { h: 340, lines: true }) + legend({ series })
+        + (G && reps.some((r) => r.typed) ? '<p class="small muted">Typed peaks have no curve.</p>' : "");
     } else {
       const r = reps.find((x) => x.id === cur);
       curve = plotSVG(r.plot, { h: 340 }) + legend(r.plot);
     }
     const idx = olab[sp.index];
-    const bars = barSVG(reps.map((r, i) => ({ label: r.label, v: r.outputs ? r.outputs[sp.index] : null, inc: inc[i] })), idx);
+    const bars = G ? compareSVG([["dry", "Dry", "#13294B"], ["cond", "Conditioned", "#FF5F05"]].map(([g, l, c]) => ({
+        label: l, color: c, st: T[g], pts: reps.map((r, i) => ({ v: r.outputs && !!r.cond === (g === "cond") ? r.outputs[sp.index] : null, inc: inc[i] })).filter((p) => fin(p.v)) })), idx)
+      : barSVG(reps.map((r, i) => ({ label: r.label, v: r.outputs ? r.outputs[sp.index] : null, inc: inc[i] })), idx);
     const base = [S.batch.project || "Project", sp.name, S.batch.mix || "Mix"].map((s) => String(s).trim().split(/\s+/).map((w) => w[0].toUpperCase() + w.slice(1)).join("").replace(/[^A-Za-z0-9._-]+/g, "-")).join("_");
     return `<section class="stack"><h1>Results</h1>
-      <p class="lead">${S.batches.length ? `Batch ${S.no} · ` : ""}${esc(sp.name)} · ${std} · ${esc(S.temp)} °${S.tempUnit}${S.batch.project ? " · " + esc(S.batch.project) : ""}${S.batch.mix ? " · " + esc(S.batch.mix) : ""}</p>
+      <p class="lead">${S.batches.length ? `Batch ${S.no} · ` : ""}${esc(sp.name)} · ${esc(std)} · ${esc(S.temp)} °${S.tempUnit}${G ? " · " + esc(st.cond_label || "") : ""}${S.batch.project ? " · " + esc(S.batch.project) : ""}${S.batch.mix ? " · " + esc(S.batch.mix) : ""}</p>
       <div class="row">${chips.join("")}</div>
-      <p class="small ${allChecks ? "ok" : "warn"}">${reps.length} replicate${reps.length === 1 ? "" : "s"} · ${!allChecks ? "some checks warn" : unchecked ? "no check fails, some were not run" : "all rate and sampling checks pass"} · ${reps.length - nInc} excluded</p></section>
+      <p class="small ${allChecks ? "ok" : "warn"}">${G ? `${reps.length} specimens (${reps.filter((r) => !r.cond).length} dry, ${reps.filter((r) => r.cond).length} conditioned)` : `${reps.length} replicate${reps.length === 1 ? "" : "s"}`} · ${!allChecks ? "some checks warn" : unchecked ? "no check fails, some were not run" : "all rate and sampling checks pass"} · ${reps.length - nInc} excluded</p></section>
       <section class="tiles">${tiles}</section>
       ${(() => { const cv = idxCov(); return cv != null && cv > COV_FLAG && nInc >= 3 ? `<div class="notice">The ${esc(S.short[sp.index] || sp.index)} COV of the included set is ${cv.toFixed(1)}%. Check the curves and the "Remove one outlier" option. The tool flags a COV above ${COV_FLAG}%.</div>` : ""; })()}
-      ${nInc < sp.min_reps ? `<div class="notice">Only ${nInc} replicate${nInc === 1 ? " is" : "s are"} included. ${std} asks for at least ${sp.min_reps} specimens per result.</div>` : ""}
-      <section class="card"><details class="more"><summary>More outputs (included replicates)</summary><dl class="kv">${more}</dl></details>
+      ${G ? (T.dry.n < sp.min_reps || T.cond.n < sp.min_reps ? `<div class="notice">${T.dry.n} dry and ${T.cond.n} conditioned specimens are included. ${esc(std)} asks for at least ${sp.min_reps} in each subset.</div>` : "")
+        : nInc < sp.min_reps ? `<div class="notice">Only ${nInc} replicate${nInc === 1 ? " is" : "s are"} included. ${std} asks for at least ${sp.min_reps} specimens per result.</div>` : ""}
+      ${G && (st.deviations || []).length ? `<div class="notice">Changed from ${esc(std)}: ${(st.deviations || []).map(esc).join(" ")} This is flagged in the report.</div>` : ""}
+      ${G ? "" : `<section class="card"><details class="more"><summary>More outputs (included replicates)</summary><dl class="kv">${more}</dl></details>
         ${others ? `<details class="more"><summary>Other indices (not in ${esc(std)})</summary><dl class="kv">${others}</dl>
-          <p class="small muted">Proposed in the literature. Papers are on the <a href="references.html#${S.run.test}">References page</a>. The main results above follow the standard.</p></details>` : ""}</section>
+          <p class="small muted">Proposed in the literature. Papers are on the <a href="references.html#${S.run.test}">References page</a>. The main results above follow the standard.</p></details>` : ""}</section>`}
       <section class="card"><div class="row"><h3>${mark(stepState(4))}Replicates</h3><span class="spacer"></span>
-        <label class="toggle"><input type="checkbox" data-act="outlier" ${S.outlier ? "checked" : ""}><span>Remove one outlier<small>Drops the ${esc(idx.label.replace(/<[^>]+>/g, ""))} farthest from the mean of the included replicates</small></span></label></div>
-        <div class="tblwrap"><table class="tbl"><thead><tr><th>Include</th><th>Specimen</th>${dimKeys.map((d) => `<th class="n">${esc(d.label.split(" ")[0])} (mm)</th>`).join("")}${keys.map((k) => `<th class="n" title="${esc(olab[k].label.replace(/<[^>]+>/g, ""))}">${esc(S.short[k] || k)}</th>`).join("")}<th>Checks</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>
-        <p class="small muted">Untick any row to exclude it by hand. Stats update right away, and the reason goes into the report. Warnings never remove a replicate on their own.</p>
+        <label class="toggle"><input type="checkbox" data-act="outlier" ${S.outlier ? "checked" : ""}><span>${G ? "Remove one outlier per subset<small>Drops the strength farthest from its subset mean, where the subset has 3 or more</small>" : `Remove one outlier<small>Drops the ${esc(idx.label.replace(/<[^>]+>/g, ""))} farthest from the mean of the included replicates</small>`}</span></label></div>
+        <div class="tblwrap"><table class="tbl"><thead><tr><th>Include</th><th>Specimen</th>${G ? "<th>Subset</th>" : ""}${dimKeys.map((d) => `<th class="n">${esc(d.label.split(" ")[0])} (mm)</th>`).join("")}${keys.map((k) => `<th class="n" title="${esc(olab[k].label.replace(/<[^>]+>/g, ""))}">${esc(S.short[k] || k)}</th>`).join("")}${gx.map(([, l]) => `<th class="n">${l}</th>`).join("")}<th>Checks</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="small muted">Untick any row to exclude it by hand. ${G ? "S<sub>1</sub>, S<sub>2</sub> and TSR" : "Stats"} update right away, and the reason goes into the report. Warnings never remove a ${G ? "specimen" : "replicate"} on their own.</p>
         ${warnList ? `<div class="notice"><strong>Warnings</strong><ul>${warnList}</ul></div>` : ""}
       </section>
       <div class="grid-side narrow">
         <section class="card"><div class="row"><h3>Curves</h3><span class="spacer"></span>
           <div class="tabs">${curveIds.map((id) => `<button data-act="curve" data-id="${id}" aria-pressed="${cur === id}">${id === "all" ? "All" : esc(reps.find((r) => r.id === id).label)}</button>`).join("")}</div></div>${curve}</section>
-        <section class="card"><h3>${idx.label} by replicate</h3>${bars}<p class="small muted">Line: mean of the included set. Grey: excluded.</p></section>
+        ${G ? `<section class="card"><h3>Dry vs. conditioned</h3>${bars}<p class="small muted">Bars: mean S<sub>t</sub> of the included specimens. Whiskers: ± 1 SD. Dots: specimens. Hollow dots were excluded.</p></section>`
+          : `<section class="card"><h3>${idx.label} by replicate</h3>${bars}<p class="small muted">Line: mean of the included set. Grey: excluded.</p></section>`}
       </div>
       ${compareCard()}
       <section class="card"><h3>Export</h3>
@@ -647,7 +752,7 @@
   /* ------------------------------------------------------------ batches and comparison */
   // Everything that belongs to one batch. Test choice, settings and project carry over to the next batch.
   const BATCH_KEYS = ["no", "domain", "test", "temp", "tempUnit", "settings", "dimMode", "files", "active", "confirmed", "checks", "previewFile",
-    "dims", "labels", "batch", "run", "manual", "reasons", "outlier", "curveSel", "exp", "seen", "exported", "example"];
+    "dims", "labels", "batch", "run", "manual", "reasons", "outlier", "curveSel", "exp", "seen", "exported", "example", "cond", "typed"];
   function snapBatch() { const o = {}; BATCH_KEYS.forEach((k) => (o[k] = S[k])); return o; }
   function loadBatch(o) { BATCH_KEYS.forEach((k) => (S[k] = o[k])); S.preview = null; S.fileErrors = []; }
   const batchName = (b) => String(b.batch.mix || "").trim() || `Batch ${b.no}`;
@@ -656,7 +761,7 @@
     const prev = snapBatch();
     S.batches.push(prev);
     S.no = S.nextNo++;
-    S.files = []; S.active = null; S.confirmed = {}; S.checks = {}; S.previewFile = null; S.dims = {}; S.labels = {};
+    S.files = []; S.active = null; S.confirmed = {}; S.checks = {}; S.previewFile = null; S.dims = {}; S.labels = {}; S.cond = {}; S.typed = [];
     S.run = null; S.manual = {}; S.reasons = {}; S.outlier = false; S.curveSel = "all"; S.preview = null; S.fileErrors = []; S.exported = false; S.example = null;
     S.settings = { ...S.settings }; S.exp = { ...S.exp };
     S.batch = { ...S.batch, mix: "", vma: "", nmas: "", binder: "", pg: "" };
@@ -664,7 +769,7 @@
     toast(`${batchName(prev)} is kept for comparison. Add the files for the next batch.`, false, { label: "Undo", fn: backToLast });
   }
   function backToLast() {
-    if (!S.batches.length || S.files.length) return;
+    if (!S.batches.length || S.files.length || S.typed.length) return;
     const last = S.batches.reduce((a, b) => (b.no > a.no ? b : a));
     S.batches = S.batches.filter((b) => b !== last);
     S.nextNo = Math.max(S.nextNo - 1, last.no + 1);
@@ -696,12 +801,21 @@
     if (same.length < 2 && !other.length) return "";
     const otherLine = other.length ? `<p class="small muted">Other batches this session: ${other.map((b) => `${esc(b.run ? S.specs[b.run.test].name : "Not run")} · ${esc(batchName(b))} ${b.run ? `<button class="linkbtn" data-act="openbatch" data-i="${b.idx}">Open</button>` : ""}`).join(" &nbsp;·&nbsp; ")}</p>` : "";
     if (same.length < 2) return `<section class="card compare"><h3>Compare batches</h3><p class="small muted">Process another ${esc(sp.name)} batch to compare mixes here.</p>${otherLine}</section>`;
-    const outs = sp.outputs.filter((o) => o.main);
-    const idx = sp.outputs.find((o) => o.key === sp.index);
+    const G = !!sp.grouped;
+    // TSR batches compare S1, S2 and TSR. TSR is a ratio (T 283) or a percent (D4867).
+    const outs = G ? [{ key: "S1", label: "S1", unit: "kPa", dp: 0 }, { key: "S2", label: "S2", unit: "kPa", dp: 0 }, { key: "TSR", label: "TSR", unit: "", dp: 2 }] : sp.outputs.filter((o) => o.main);
+    const idx = G ? outs[2] : sp.outputs.find((o) => o.key === sp.index);
+    const bstat = (b, key) => {
+      if (!G) return batchStats(b, key);
+      const t = tsrSum(b);
+      if (key === "TSR") return { mean: t.value, cov: null, text: t.text };
+      const g = t[key === "S1" ? "dry" : "cond"];
+      return { mean: g.mean, cov: g.cov };
+    };
     const rows = same.map((b) => {
       const { inc } = included(b);
       const nI = inc.filter(Boolean).length, nAll = b.run.replicates.length;
-      const cells = outs.map((o) => { const st = batchStats(b, o.key); return `<td class="n">${fmtOut(o, st.mean)}<span class="cov">${st.cov == null ? "" : "COV " + st.cov.toFixed(1) + "%"}</span></td>`; }).join("");
+      const cells = outs.map((o) => { const st = bstat(b, o.key); return `<td class="n">${st.text || fmtOut(o, st.mean)}<span class="cov">${st.cov == null ? "" : "COV " + st.cov.toFixed(1) + "%"}</span></td>`; }).join("");
       const act = b.current ? '<span class="chip navy">Showing</span>'
         : `<button class="linkbtn" data-act="openbatch" data-i="${b.idx}">Open</button> <button class="x" type="button" data-act="rmbatch" data-i="${b.idx}" title="Remove this batch" aria-label="Remove ${esc(batchName(b))}">✕</button>`;
       return `<tr class="${b.current ? "cur" : ""}"><td><strong>${esc(batchName(b))}</strong><div class="small muted">Batch ${b.no}${b.batch.project ? " · " + esc(b.batch.project) : ""}</div></td>
@@ -710,7 +824,10 @@
     const diff = [];
     if (new Set(same.map((b) => `${b.temp}${b.tempUnit}`)).size > 1) diff.push("test temperature");
     if (new Set(same.map((b) => b.run.settings.mode)).size > 1) diff.push("data mode (raw or fitted)");
-    const chart = compareSVG(same.map((b) => {
+    if (G && new Set(same.map((b) => b.run.settings.tsr_std)).size > 1) diff.push("standard (TSR is a ratio in T 283 and a percent in D4867)");
+    if (G && new Set(same.map((b) => b.run.settings.cond_label)).size > 1) diff.push("conditioning");
+    const chart = G ? compareSVG(same.map((b) => { const t = tsrSum(b); return { label: batchName(b), cur: !!b.current, st: { mean: t.value, sd: null }, pts: [] }; }), { dp: same.every((b) => (b.run.settings.tsr_std || "t283") === "t283") ? 2 : 1 })
+      : compareSVG(same.map((b) => {
       const { inc } = included(b);
       return { label: batchName(b), cur: !!b.current, st: batchStats(b, sp.index), pts: b.run.replicates.map((r, i) => ({ v: r.outputs ? r.outputs[sp.index] : null, inc: inc[i] })) };
     }), idx);
@@ -719,7 +836,7 @@
       ${diff.length ? `<div class="notice">These batches differ in ${diff.join(" and ")}. Keep that in mind when you compare them.</div>` : ""}
       <div class="grid-side narrow cmpgrid">
         <div class="tblwrap"><table class="tbl cmp"><thead><tr><th>Batch</th><th class="n">Temp</th><th class="n">n</th>${outs.map((o) => `<th class="n">${esc(S.short[o.key] || o.key)}</th>`).join("")}<th></th></tr></thead><tbody>${rows}</tbody></table></div>
-        <div>${chart}<p class="small muted">Bars: mean ${esc(idx.label.replace(/<[^>]+>/g, ""))}. Whiskers: ± 1 SD. Dots: replicates. Hollow dots were excluded.</p></div>
+        <div>${chart}<p class="small muted">${G ? "Bars: TSR of each batch, from its included specimens." : `Bars: mean ${esc(idx.label.replace(/<[^>]+>/g, ""))}. Whiskers: ± 1 SD. Dots: replicates. Hollow dots were excluded.`}</p></div>
       </div>${otherLine}</section>`;
   }
   function compareSVG(items, o) {
@@ -734,7 +851,7 @@
     items.forEach((it, k) => {
       const cx = L + k * bw + bw / 2, w = Math.min(bw * 0.56, 70), m = it.st.mean;
       if (fin(m)) {
-        g += `<rect x="${cx - w / 2}" y="${sy(m)}" width="${w}" height="${H - B - sy(m)}" fill="${it.cur ? "#FF5F05" : "#F7B48C"}"/>`;
+        g += `<rect x="${cx - w / 2}" y="${sy(m)}" width="${w}" height="${H - B - sy(m)}" fill="${it.color || (it.cur ? "#FF5F05" : "#F7B48C")}"/>`;
         if (it.st.sd != null) {
           const a = sy(m + it.st.sd), b2 = sy(Math.max(0, m - it.st.sd));
           g += `<path d="M${cx} ${a}V${b2}M${cx - 7} ${a}h14M${cx - 7} ${b2}h14" stroke="#13294B" stroke-width="1.6" fill="none"/>`;
@@ -745,7 +862,8 @@
       it.pts.forEach((p, j) => {
         if (!fin(p.v)) return;
         const x = cx + (n > 1 ? (j / (n - 1) - 0.5) * w * 0.6 : 0);
-        g += `<circle cx="${x.toFixed(1)}" cy="${sy(p.v).toFixed(1)}" r="3.6" fill="${p.inc ? "#13294B" : "#FFF"}" stroke="${p.inc ? "#13294B" : "#9A968C"}" stroke-width="1.4"/>`;
+        const dot = it.color ? "#FFF" : "#13294B", ring = it.color ? "#1C1C1A" : "#13294B";
+        g += `<circle cx="${x.toFixed(1)}" cy="${sy(p.v).toFixed(1)}" r="3.6" fill="${p.inc ? dot : "#FFF"}" stroke="${p.inc ? ring : "#9A968C"}" stroke-width="1.4"/>`;
       });
       const lab = String(it.label);
       g += `<text x="${cx}" y="${H - B + 16}" text-anchor="middle" style="${it.cur ? "font-weight:700;fill:#13294B" : ""}">${esc(lab.length > 14 ? lab.slice(0, 13) + "…" : lab)}</text>`;
@@ -864,17 +982,17 @@
   function removeFiles(ids) {
     if (!ids.length) return;
     flushForget();
-    const snap = { files: S.files.slice(), checks: { ...S.checks }, dims: { ...S.dims }, labels: { ...S.labels }, confirmed: { ...S.confirmed },
+    const snap = { files: S.files.slice(), checks: { ...S.checks }, dims: { ...S.dims }, labels: { ...S.labels }, confirmed: { ...S.confirmed }, cond: { ...S.cond },
       run: S.run, step: S.step, active: S.active, previewFile: S.previewFile };
     const gone = S.files.filter((f) => ids.includes(f.id));
     S.files = S.files.filter((f) => !ids.includes(f.id));
-    ids.forEach((id) => { delete S.checks[id]; delete S.dims[id]; delete S.labels[id]; });
+    ids.forEach((id) => { delete S.checks[id]; delete S.dims[id]; delete S.labels[id]; delete S.cond[id]; });
     const sigs = new Set(S.files.map((f) => f.signature));
     Object.keys(S.confirmed).forEach((g) => { if (!sigs.has(g)) delete S.confirmed[g]; });
     if (!sigs.has(S.active)) S.active = S.files.length ? S.files[0].signature : null;
     S.preview = null;
     S.run = null;  // results no longer match the files
-    if (!S.files.length && S.step > 2) S.step = 2;
+    if (!specimens().length && S.step > 2) S.step = 2;
     forgetIds = ids.slice(); flushForget._t = setTimeout(flushForget, 9500);
     toast(gone.length === 1 ? `Removed ${gone[0].name}` : `Removed ${gone.length} files`, false, { label: "Undo", fn: () => {
       clearTimeout(flushForget._t); forgetIds = [];
@@ -891,23 +1009,23 @@
     });
   }
   // Two sets per test, so a second batch can be compared with the first. SCB and IDT sets are synthetic (tools/make_examples.py).
-  const EXAMPLES = { ifit: [["Mix A", 4], ["Mix B", 4]], idealct: [["Mix A", 4], ["Mix B", 4]], donut: [["Mix A", 4], ["Mix B", 4]], sltscb: [["Mix A", 4], ["Mix B", 4]], dct: [["Mix A", 3], ["Mix B", 4, "txt"]], scb: [["Mix A", 3, "csv", -24], ["Mix B", 3, "csv", -24]], idt: [["Mix A", 3, "csv", -24], ["Mix B", 3, "csv", -24]] };
+  const EXAMPLES = { tsr: [["Mix A", 6, "csv", 25, ["D1", "D2", "D3", "C1", "C2", "C3"]]], ifit: [["Mix A", 4], ["Mix B", 4]], idealct: [["Mix A", 4], ["Mix B", 4]], donut: [["Mix A", 4], ["Mix B", 4]], sltscb: [["Mix A", 4], ["Mix B", 4]], dct: [["Mix A", 3], ["Mix B", 4, "txt"]], scb: [["Mix A", 3, "csv", -24], ["Mix B", 3, "csv", -24]], idt: [["Mix A", 3, "csv", -24], ["Mix B", 3, "csv", -24]] };
   async function loadExamples() {
     const sets = EXAMPLES[S.test];
     const used = S.batches.filter((b) => b.example && b.example.test === S.test).length;
-    const [mix, n, ext = "csv", tempC] = sets[used % sets.length];
+    const [mix, n, ext = "csv", tempC, ids] = sets[used % sets.length];
     const tag = mix.replace(/\s+/g, "");
-    const names = Array.from({ length: n }, (_, i) => `${S.test}_${tag}_R${i + 1}.${ext}`);
+    const sfx = ids || Array.from({ length: n }, (_, i) => `R${i + 1}`);  // TSR names: D dry, C conditioned
+    const names = sfx.map((x) => `${S.test}_${tag}_${x}.${ext}`);
     try {
       const files = await Promise.all(names.map(async (n) => {
         const r = await fetch(`examples/${n}?v=${VER}`);
         if (!r.ok) throw new Error(`Could not load ${n}`);
         return new File([await r.blob()], n);
       }));
-      S.files = []; S.confirmed = {}; S.checks = {}; S.dims = {}; S.labels = {};
-      files.forEach((f, i) => (S.labels["pending" + i] = null));
+      S.files = []; S.confirmed = {}; S.checks = {}; S.dims = {}; S.labels = {}; S.cond = {}; S.typed = [];
       await addFiles(files);
-      S.files.forEach((f, i) => (S.labels[f.id] = `${mix} · R${i + 1}`));
+      S.files.forEach((f, i) => { S.labels[f.id] = `${mix} · ${sfx[i]}`; if (ids) S.cond[f.id] = sfx[i][0] === "C"; });
       if (!S.batch.project) S.batch.project = "Example project";
       if (!S.batch.mix || /^Mix [A-Z]$/.test(S.batch.mix)) S.batch.mix = mix;
       if (tempC != null) S.temp = (S.tempUnit === "F" ? tempC * 9 / 5 + 32 : tempC).toFixed(1); // the published test temperature
@@ -938,7 +1056,10 @@
     });
     S.confirmed[sig] = false;
   }
-  function filePayload(f) { return { id: f.id, ...mappingOf(f), dims: dimsFor(f.id), label: label(f) }; }
+  function filePayload(f) {
+    if (f.typed) return { id: f.id, typed: true, peak: String(f.peak).replace(",", "."), peak_unit: f.unit, dims: dimsFor(f.id), label: label(f) };
+    return { id: f.id, ...mappingOf(f), dims: dimsFor(f.id), label: label(f) };
+  }
   let pvTimer;
   function refreshPreview(delay = 0) {
     clearTimeout(pvTimer);
@@ -959,7 +1080,7 @@
   async function doRun() {
     S.busy = true; render();
     try {
-      const r = await API("run", { test: S.test, settings: S.settings, files: S.files.map(filePayload), drop: S.run ? [S.run.run] : [] });
+      const r = await API("run", { test: S.test, settings: S.settings, files: specimens().map(filePayload), drop: S.run ? [S.run.run] : [] });
       S.run = r; S.manual = {}; S.reasons = {}; S.outlier = false; S.curveSel = "all"; S.exported = false;
       S.busy = false; S.step = 4; S.seen = 4; render(); window.scrollTo(0, 0);
     } catch (e) { S.busy = false; render(); toast(e.message, true); }
@@ -986,7 +1107,7 @@
     const sp = spec();
     const cols = sp.dims.filter((d) => !d.derived).map((d) => d.label).concat(["Air voids (optional)"]);
     dlg.innerHTML = `<form method="dialog" class="stack"><h3>Paste dimensions</h3>
-      <p class="small muted">One row per specimen, in the order shown (${S.files.map((f) => esc(label(f))).join(", ")}). Columns: ${cols.map(esc).join(", ")}. Averaged values only.</p>
+      <p class="small muted">One row per specimen, in the order shown (${specimens().map((f) => esc(label(f))).join(", ")}). Columns: ${cols.map(esc).join(", ")}. Averaged values only.</p>
       <textarea id="pastebox" placeholder="50.2\t150.1\t15.0"></textarea>
       <div class="row"><span class="spacer"></span><button class="btn" value="cancel">Cancel</button><button class="btn primary" value="ok" id="pasteok">Fill table</button></div></form>`;
     dlg.showModal();
@@ -996,7 +1117,7 @@
       const keys = sp.dims.filter((d) => !d.derived).map((d) => d.key);
       S.dimMode = "avg";
       lines.forEach((ln, i) => {
-        const f = S.files[i]; if (!f) return;
+        const f = specimens()[i]; if (!f) return;
         const cells = ln.split(/\t|;|,(?=\s*\d)/).map((x) => x.trim());
         keys.forEach((k, j) => { if (cells[j] && isFinite(parseFloat(cells[j]))) { const r = dimRow(f.id)[k]; r.vals[0] = cells[j]; r.ok = true; } });
         if (cells[keys.length] && isFinite(parseFloat(cells[keys.length]))) dimRow(f.id).av.vals[0] = cells[keys.length];
@@ -1047,12 +1168,17 @@
     else if (a === "pv") { S.previewFile = t.dataset.id; S.preview = null; render(); refreshPreview(); }
     else if (a === "dimmode") { S.dimMode = t.dataset.v; render(); }
     else if (a === "acceptrow") { acceptDefaults(t.dataset.id); render(); refreshPreview(50); }
-    else if (a === "acceptall") { S.files.forEach((f) => acceptDefaults(f.id)); render(); refreshPreview(50); }
+    else if (a === "acceptall") { specimens().forEach((f) => acceptDefaults(f.id)); render(); refreshPreview(50); }
     else if (a === "paste") pasteDialog();
     else if (a === "run") doRun();
     else if (a === "curve") { S.curveSel = t.dataset.id; render(); }
     else if (a === "efmt") { S.exp.format = t.dataset.v; render(); }
     else if (a === "export") doExport();
+    else if (a === "addtyped") { const id = "t" + S.typedNo++; S.typed.push({ id, name: `Typed ${S.typed.length + 1}`, typed: true, peak: "", unit: "kn" }); render(); const n = app.querySelector(`[data-peak="${id}"]`); if (n) n.focus(); }
+    else if (a === "rmtyped") { S.typed = S.typed.filter((p) => p.id !== t.dataset.id); delete S.cond[t.dataset.id]; delete S.dims[t.dataset.id]; S.run = null; if (!specimens().length && S.step > 2) S.step = 2; render(); }
+    else if (a === "punit") { const p = S.typed.find((x) => x.id === t.dataset.id); if (p) p.unit = t.dataset.v; render(); }
+    else if (a === "tsrstd") { S.settings.tsr_std = t.dataset.v; render(); }
+    else if (a === "condmode") { S.settings.cond = t.dataset.v; render(); if (t.dataset.v === "other") { const n = app.querySelector('[data-set="cond_text"]'); if (n) n.focus(); } }
   });
   app.addEventListener("keydown", (e) => {
     const t = e.target.closest('[data-act="group"]');
@@ -1080,8 +1206,11 @@
       S.manual[t.dataset.id] = t.checked ? undefined : false;
       if (!t.checked && !S.reasons[t.dataset.id]) S.reasons[t.dataset.id] = "excluded by hand";
       render();
-    } else if (a === "outlier") { S.outlier = t.checked; render(); }
+    } else if (a === "condchk") { S.cond[t.dataset.id] = t.checked; render(); if (S.step === 3) refreshPreview(50); }
+    else if (a === "cracked") { dimRow(t.dataset.id).cracked = t.checked; }
+    else if (a === "outlier") { S.outlier = t.checked; render(); }
     else if (a === "eexcl") { S.exp.include_excluded = t.checked; }
+    else if (t.dataset.set === "cond_text") { S.settings.cond_text = t.value; render(); }
     else if (t.dataset.set) {
       const k = t.dataset.set;
       if (t.type === "checkbox") S.settings[k] = t.checked;
@@ -1089,7 +1218,8 @@
       render(); refreshPreview();
       if (["start_load", "end_load", "tare"].includes(k)) runChecks();
     } else if (t.id === "fileinput") { await addFiles(t.files); t.value = ""; }
-    else if (t.dataset.dim || t.dataset.av || t.dataset.lig || t.dataset.label) { render(); refreshPreview(50); }
+    else if (t.dataset.dim || t.dataset.av || t.dataset.lig || t.dataset.label || t.dataset.ext) { render(); refreshPreview(50); }
+    else if (t.dataset.peak) { const g = app.querySelector(".guide"); if (g) g.outerHTML = guide(); }  // no full render, so a click on the unit buttons still lands
   });
   let tempTimer = null;
   app.addEventListener("input", (e) => {
@@ -1112,6 +1242,16 @@
     if (t.dataset.batch) { S.batch[t.dataset.batch] = t.value; return; }
     if (t.dataset.label) { S.labels[t.dataset.label] = t.value; return; }
     if (t.dataset.av) { dimRow(t.dataset.av).av.vals[0] = t.value; return; }
+    if (t.dataset.ext) { dimRow(t.dataset.ext).x[t.dataset.k] = t.value; return; }
+    if (t.dataset.set === "cond_text") { S.settings.cond_text = t.value; return; }
+    if (t.dataset.peak) {
+      const p = S.typed.find((x) => x.id === t.dataset.peak); if (!p) return;
+      p.peak = t.value; S.run = null;
+      t.classList.toggle("bad", t.value !== "" && !typedOk(p));
+      renderSteps();
+      const c = app.querySelector('.foot .primary[data-go="3"]'); if (c) c.disabled = !canGo(3);
+      return;
+    }
     if (t.dataset.lig) { dimRow(t.dataset.lig).lig_override = t.value; return; }
     if (t.dataset.dim) {
       const r = dimRow(t.dataset.dim)[t.dataset.k];
@@ -1138,7 +1278,7 @@
   (async function boot() {
     try {
       const r = await API("tests");
-      S.specs = r.tests; S.order = r.order; S.soon = r.soon || {}; S.short = r.short || {};
+      S.specs = r.tests; S.order = r.order; S.soon = r.soon || {}; S.short = r.short || {}; S.tsrExtras = r.tsr_extras || []; S.tsrCond = r.tsr_cond || {};
       S.settings = defaultsFor(S.test);
       render();
     } catch (e) {

@@ -13,6 +13,7 @@ import numpy as np
 import core
 import parse
 import specs
+import methods
 from methods import ANALYZE
 
 FILES = {}   # id -> {"name", "header", "units", "arr", "meta"}
@@ -78,7 +79,7 @@ def _record(fid, roles, units, test):
         (r == "time" and not rec["has_time"]) or (r == "lld" and rec["u"] is None) or (r == "cmod" and rec["cmod"] is None))]
     if test == "dct" and rec["u"] is None:
         rec["u"] = rec["cmod"]
-    if rec["u"] is None and test not in ("idt", "htidt"):
+    if rec["u"] is None and test not in ("idt", "htidt", "tsr"):
         raise ValueError("No LLD column is mapped.")
     rec["missing"] = missing
     return rec
@@ -148,6 +149,8 @@ def _hz(test, rec):
     if not rec["has_time"]:
         return {"value": None, "ok": None}
     hz = core.sampling_hz(rec["t"])
+    if not spec.get("min_hz"):  # no minimum in the standard: reported only
+        return {"value": hz, "ok": None, "min": None}
     return {"value": hz, "ok": bool(hz >= spec["min_hz"] * 0.98), "min": spec["min_hz"]}
 
 
@@ -178,19 +181,30 @@ def _clean_dims(test, dims):
         out[d["key"]] = v
     if "lig" in out and out["lig"] is None and out.get("D") and out.get("a") is not None:
         out["lig"] = out["D"] / 2 - out["a"]
-    for k in ("av",):
+    for k in ("av",) + (TSR_KEYS if test == "tsr" else ()):
         if dims.get(k) not in (None, ""):
             try:
-                out[k] = float(dims[k])
+                v = float(dims[k])
+                if math.isfinite(v):
+                    out[k] = v
             except (TypeError, ValueError):
                 pass
+    if test == "tsr":
+        out["cond"] = bool(dims.get("cond"))
+        out["cracked"] = bool(dims.get("cracked"))
     return out
+
+
+TSR_KEYS = tuple(x["key"] for x in specs.TSR_EXTRAS if x["key"] != "av")
+PEAK_UNITS = {"kn": 1.0, "n": 0.001, "lbf": 0.00444822}
 
 
 def _settings(test, st):
     spec = specs.TESTS[test]
     s = {"mode": spec["mode"], "start_load": spec["start_load"], "end_load": spec["end_load"],
          "seating": spec["seating"], "tare": False, "poisson": "fixed", "mu": 0.35, "mix": "design", "window": 0.15, "av7": False}
+    if test == "tsr":
+        s.update({"tsr_std": "t283", "cond": "ft60", "cond_text": ""})
     for k, v in (st or {}).items():
         if v is not None and v != "":
             s[k] = v
@@ -205,10 +219,48 @@ def _settings(test, st):
         s["deviations"].append("Seating energy " + ("added." if s["seating"] else "left out."))
     if s["tare"]:
         s["deviations"].append("Load tare on: first load reading subtracted.")
+    if test == "tsr":
+        if s["tsr_std"] not in spec["standards"]:
+            s["tsr_std"] = "t283"
+        if s["cond"] not in specs.TSR_COND:
+            s["cond"] = "ft60"
+        s["standard"] = specs.std_name(test, s)
+        text = str(s.get("cond_text") or "").strip()[:200]
+        s["cond_text"] = text
+        s["cond_label"] = (text or "Other, not described") if s["cond"] == "other" else specs.TSR_COND[s["cond"]]
+        if s["cond"] == "other":
+            s["deviations"].append(f"Conditioning: {s['cond_label']}.")
+        elif s["tsr_std"] == "t283" and s["cond"] == "w60":
+            s["deviations"].append("Conditioning: 60 °C for 24 h without the freeze-thaw cycle that T 283 includes.")
     return s
 
 
+def _typed(test, f, st):
+    """A specimen with only a peak load typed in. No curve, so no rate or sampling check."""
+    dims = _clean_dims(test, f.get("dims", {}))
+    try:
+        P = float(f.get("peak")) * PEAK_UNITS.get(f.get("peak_unit") or "kn", 1.0)
+    except (TypeError, ValueError):
+        raise ValueError("Type a peak load.")
+    if not (math.isfinite(P) and P > 0):
+        raise ValueError("Type a peak load above zero.")
+    S = methods.tsr_strength(P, dims["t"], dims["D"])
+    out = {"Pmax": P, "ITS": S, "ITS_psi": S * 0.1450377, "t_peak": float("nan"), "u_peak": float("nan"),
+           "rate": float("nan"), "hz": float("nan")}
+    warn, notes = methods.tsr_flags(dims, st)
+    notes = ["Peak load typed in. No curve, so the loading rate was not checked."] + notes
+    checks = {"rate": {"value": None, "ok": None, "text": "Typed peak"}, "hz": {"value": None, "ok": None},
+              "dims": _dims(test, dims), "fit": {"ok": None}}
+    if not checks["dims"]["ok"]:
+        warn.append(checks["dims"]["text"] + ".")
+    plot = {"x": "Deformation (mm)", "y": "Load (kN)", "series": [], "points": [], "lines": []}
+    return {"outputs": out, "warnings": warn, "notes": notes, "plot": plot, "fit": {}, "cols": {}, "checks": checks,
+            "dims": dims, "segment": "No curve", "typed": True, "peak_in": {"value": f.get("peak"), "unit": f.get("peak_unit") or "kn"}}
+
+
 def _analyze(test, f, st):
+    if f.get("typed"):
+        return _typed(test, f, st)
     rec = _record(f["id"], f["roles"], f.get("units", {}), test)
     dims = _clean_dims(test, f.get("dims", {}))
     res = ANALYZE[test](rec, dims, st)
@@ -325,23 +377,28 @@ def r_run(body):
     reps = []
     stored = []
     for f in body.get("files", []):
+        typed = bool(f.get("typed"))
         label = f.get("label") or FILES.get(f["id"], {}).get("name", f["id"])
+        fname = "Typed peak" if typed else FILES.get(f["id"], {}).get("name")
+        cond = bool((f.get("dims") or {}).get("cond"))
         try:
             res = _analyze(test, f, st)
-            reps.append({"id": f["id"], "label": label, "file": FILES[f["id"]]["name"], "outputs": res["outputs"],
+            reps.append({"id": f["id"], "label": label, "file": fname, "outputs": res["outputs"], "typed": typed, "cond": cond,
                          "checks": res["checks"], "warnings": res["warnings"], "notes": res["notes"],
                          "plot": res["plot"], "dims": res["dims"], "segment": res["segment"]})
-            stored.append({"label": label, "file": FILES[f["id"]]["name"], "res": res, "mapping": {
+            mapping = {"roles": {}, "units": {}, "columns": {}} if typed else {
                 "roles": f["roles"], "units": f.get("units", {}),
-                "columns": {r: FILES[f["id"]]["header"][int(i)] for r, i in f["roles"].items() if i not in (None, "", -1)}},
-                "raw_dims": f.get("dims", {})})
+                "columns": {r: FILES[f["id"]]["header"][int(i)] for r, i in f["roles"].items() if i not in (None, "", -1)}}
+            stored.append({"label": label, "file": fname, "res": res, "mapping": mapping, "typed": typed, "cond": cond,
+                           "raw_dims": f.get("dims", {})})
         except Exception as e:
-            reps.append({"id": f["id"], "label": label, "file": FILES.get(f["id"], {}).get("name"), "error": str(e)})
+            reps.append({"id": f["id"], "label": label, "file": fname, "typed": typed, "cond": cond, "error": str(e)})
     rid = _id("run")
     # keep earlier batches' runs so they can still be exported; drop the run this one replaces
     for old in body.get("drop", []):
         RUNS.pop(old, None)
-    RUNS[rid] = {"test": test, "settings": st, "reps": stored}
+    # replicates that could not be processed are not stored; ok_idx lines the page's include list up with the stored ones
+    RUNS[rid] = {"test": test, "settings": st, "reps": stored, "ok_idx": [i for i, r in enumerate(reps) if "error" not in r]}
     return {"run": rid, "test": test, "settings": st, "replicates": reps}
 
 

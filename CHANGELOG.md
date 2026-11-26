@@ -2,6 +2,12 @@
 
 Major updates get a new version. Small fixes and tweaks between versions are not listed.
 
+## v0.3 (November 2026)
+
+- Tests: TSR, moisture damage, by AASHTO T 283-26 or ASTM D4867-26. Pick the standard and the conditioning for each batch (freeze-thaw then 60 °C, 60 °C only, or other). Tick Conditioned for each conditioned specimen. Peak loads can be typed in for specimens without a file.
+- TSR results: S<sub>1</sub>, S<sub>2</sub> and TSR (a ratio to two decimals in T 283, a percent in D4867), optional air voids, saturation, swell, visual damage and cracked aggregate, a deformation-rate check at 50 ± 2 mm/min, and a one-outlier option per subset.
+- Fix: on phones, wide tables no longer let the page scroll sideways.
+
 ## v0.2 (November 2026)
 
 Renamed from Cracking Test Analyzer to Mix Test Analyzer, since the tool now covers rutting too.

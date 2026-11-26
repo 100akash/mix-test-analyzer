@@ -367,20 +367,79 @@ TESTS = {
     },
 }
 
+TESTS["tsr"] = {
+    "name": "TSR",
+    "domain": "service",
+    "standard": "AASHTO T 283-26 or ASTM D4867-26",
+    "standards": {"t283": "AASHTO T 283-26", "d4867": "ASTM D4867-26"},
+    "geometry": "indirect tension, dry and conditioned",
+    "control": "lld", "control_label": "Deformation-control",
+    "rate": 50.0, "rate_tol": 2.0, "rate_unit": "mm/min",
+    "tol_text": "Both standards give 50 mm/min with no tolerance. The tool checks ± 2 mm/min.",
+    "min_hz": None,
+    "needs": ["load"], "optional": ["time", "lld"],
+    "mode": "raw",
+    "start_load": 0.1, "end_load": 0.1,
+    "seating": False, "seating_note": "Not used.",
+    "fit_note": "Peak load from the recorded data. A peak load can also be typed in for a specimen without a file.",
+    "dims": [
+        {"key": "t", "label": "Thickness t", "unit": "mm", "default": 95.0, "lo": 90.0, "hi": 100.0, "alt": [61.0, 66.0], "readings": 4},
+        {"key": "D", "label": "Diameter D", "unit": "mm", "default": 150.0, "lo": 148.0, "hi": 152.0, "alt": [98.0, 102.0], "readings": 2},
+    ],
+    "dims_note": "Thickness just before the test. T 283: 150 × 95 ± 5 mm or 100 × 63.5 ± 2.5 mm. D4867 allows other sizes. Diameter can change TSR (D4867 Note 2).",
+    "temp_note": "Temp: 25 °C",
+    "min_reps": 3,
+    "grouped": True,
+    "index": "ITS",
+    "outputs": [
+        {"key": "ITS", "label": "Tensile strength S<sub>t</sub>", "unit": "kPa", "dp": 0, "main": True},
+        {"key": "Pmax", "label": "Peak load P", "unit": "kN", "dp": 2, "main": True},
+        {"key": "ITS_psi", "label": "Tensile strength S<sub>t</sub>", "unit": "psi", "dp": 1},
+        {"key": "u_peak", "label": "Deformation at peak", "unit": "mm", "dp": 2},
+        {"key": "t_peak", "label": "Time at peak", "unit": "s", "dp": 2},
+        {"key": "rate", "label": "Deformation rate", "unit": "mm/min", "dp": 1},
+    ],
+    "table": ["Pmax", "ITS"],
+    "refs": ["AASHTO T 283-26. Resistance of Compacted Asphalt Mixtures to Moisture-Induced Damage.",
+             "ASTM D4867/D4867M-26. Effect of Moisture on Asphalt Concrete Paving Mixtures.",
+             "Lottman, R.P. (1982). Predicting moisture-induced damage to asphaltic concrete: field evaluation. NCHRP Report 246, Transportation Research Board. https://trid.trb.org/view/180935"],
+}
+
+# Optional per-specimen entries for TSR: key, label, unit, which subset, which standard (None = both).
+TSR_EXTRAS = [
+    {"key": "av", "label": "Air voids", "unit": "%", "who": "all", "std": None},
+    {"key": "sat_p", "label": "Saturation after partial", "unit": "%", "who": "cond", "std": None},
+    {"key": "sat_c", "label": "Saturation after conditioning", "unit": "%", "who": "cond", "std": None},
+    {"key": "swell_p", "label": "Swell after partial", "unit": "%", "who": "cond", "std": "d4867"},
+    {"key": "swell_c", "label": "Swell after conditioning", "unit": "%", "who": "cond", "std": None},
+    {"key": "damage", "label": "Visual damage (0 to 5)", "unit": "", "who": "all", "std": None},
+]
+
+# Conditioning options for a TSR batch.
+TSR_COND = {"ft60": "Freeze-thaw, then 60 °C 24 h", "w60": "60 °C 24 h", "other": "Other"}  # keys are not numbers, so the page keeps this order
+
 SHORT = {"Pmax": "Pmax kN", "u0": "u0 mm", "Gf": "Gf J/m²", "m_abs": "|m| kN/mm", "FI": "FI", "m75_abs": "|m75| N/m",
          "CT": "CT index", "Nflex": "Nflex", "l75": "l75 mm", "P100": "P100 kN", "l100": "l100 mm", "S75_abs": "|S75| kN/mm",
          "DI": "DI", "KIC": "KIC", "S": "S kN/mm", "Gf_pre": "Gf-pre J/m²", "LCI": "LCI", "t_peak": "t peak s",
          "rate": "Rate mm/s", "St": "St MPa", "St_psi": "St psi",
-         "St_HT": "St,HT kPa", "tau": "τf kPa", "RT": "RTIndex"}
+         "St_HT": "St,HT kPa", "tau": "τf kPa", "RT": "RTIndex", "ITS": "St kPa", "TSR": "TSR", "S1": "S1 kPa", "S2": "S2 kPa"}
 
-ORDER = {"low": ["scb", "sltscb", "dct", "idt"], "service": ["ifit", "idealct", "donut"], "high": ["htidt", "idealrt"]}
+ORDER = {"low": ["scb", "sltscb", "dct", "idt"], "service": ["ifit", "idealct", "donut", "tsr"], "high": ["htidt", "idealrt"]}
 
 # Shown greyed out on the High card row. Not processed yet.
 SOON = {"high": [{"key": "hwtt", "name": "HWTT", "standard": "AASHTO T 324"}, {"key": "apa", "name": "APA", "standard": "AASHTO T 340"}]}
 
 
 def public():
-    return {"tests": TESTS, "order": ORDER, "soon": SOON, "short": SHORT}
+    return {"tests": TESTS, "order": ORDER, "soon": SOON, "short": SHORT, "tsr_extras": TSR_EXTRAS, "tsr_cond": TSR_COND}
+
+
+def std_name(test, st=None):
+    """Standard as plain text. TSR follows the standard picked for the batch."""
+    spec = TESTS[test]
+    if spec.get("standards"):
+        return spec["standards"].get((st or {}).get("tsr_std") or "t283")
+    return spec.get("standard_plain") or spec["standard"]
 
 
 def target(spec):
