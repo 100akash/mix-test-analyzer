@@ -17,6 +17,7 @@ VERSION = "0.4"
 SHORT = specs.SHORT
 NAVY, ORANGE, GREY = "#13294B", "#FF5F05", "#9A968C"
 PAL = [NAVY, ORANGE, "#7A1F1F", "#1B6B3A", "#5B6F95", "#C84113"]
+MIXPAL = [NAVY, ORANGE, "#1B6B3A", "#7A1F1F", "#1F7A8C", "#B8860B", "#6A3D9A", "#8C564B"]  # one colour per mix, well apart
 
 
 def _slug(s, fallback):
@@ -423,7 +424,7 @@ def _pdf(run, batch, mask, reasons):
     import matplotlib.pyplot as plt
     from matplotlib.backends.backend_pdf import PdfPages
 
-    plt.rcParams.update({"font.size": 8.5, "font.family": "DejaVu Sans", "axes.edgecolor": "#4A4A47",
+    plt.rcParams.update({"figure.max_open_warning": 0, "font.size": 8.5, "font.family": "DejaVu Sans", "axes.edgecolor": "#4A4A47",
                          "axes.labelcolor": "#1C1C1A", "xtick.color": "#4A4A47", "ytick.color": "#4A4A47"})
     spec = specs.TESTS[run["test"]]
     reps = run["reps"]
@@ -436,13 +437,15 @@ def _pdf(run, batch, mask, reasons):
     W, H = 8.5, 11
     stamp = _dt.date.today().isoformat()
 
+    figs = []  # page numbers are written once the page count is known
+
     def frame(fig, page, title, sub):
+        figs.append(fig)
         fig.text(0.07, 0.955, title, fontsize=15, weight="bold", color=NAVY)
         fig.text(0.07, 0.935, sub, fontsize=9, color="#4A4A47")
         fig.add_artist(plt.Line2D([0.07, 0.93], [0.925, 0.925], color=ORANGE, lw=2))
         fig.text(0.07, 0.03, "Mix Test Analyzer v" + VERSION + " · akashto.com/mix-test-analyzer · Check results against the standard before use.",
                  fontsize=7, color="#6A6862")
-        fig.text(0.93, 0.03, f"Page {page} of {pages}", fontsize=7, color="#6A6862", ha="right")
 
     def table(fig, x, y, rows, widths, size=8, bold_first=True, line=0.017):
         for i, row in enumerate(rows):
@@ -498,10 +501,10 @@ def _pdf(run, batch, mask, reasons):
                              _fmt(s["sd"], o["dp"]), "–" if s["cov"] is None else f"{s['cov']:.1f}%", s["n"]))
             y = table(fig, 0.07, y - 0.022, rows, [0.42, 0.13, 0.13, 0.1, 0.06])
         y -= 0.015
-        fig.text(0.07, y, "Replicates", weight="bold", color=NAVY, fontsize=10)
         keys = spec["table"]
         olab = {o["key"]: o for o in spec["outputs"]}
-        rows = [["Specimen"] + (["Subset"] if grouped else []) + [SHORT.get(k, k) for k in keys] + ["Status"]]
+        head = ["Specimen"] + (["Subset"] if grouped else []) + [SHORT.get(k, k) for k in keys] + ["Status"]
+        body = []
         for rep, m, why in zip(reps, mask, reasons):
             o = rep["res"]["outputs"]
             st = "Included" if m else f"Excluded · {why}"
@@ -509,42 +512,14 @@ def _pdf(run, batch, mask, reasons):
                 st += " · warnings"
             if rep["res"].get("typed"):
                 st += " · typed peak"
-            rows.append([rep["label"][:22]] + ([_group(rep)] if grouped else []) + [_fmt(o.get(k), olab[k]["dp"]) if not (olab[k].get("sci") and o.get(k) is not None) else f"{o.get(k):.3g}" for k in keys] + [st[:34]])
+            body.append([rep["label"][:22]] + ([_group(rep)] if grouped else []) + [_fmt(o.get(k), olab[k]["dp"]) if not (olab[k].get("sci") and o.get(k) is not None) else f"{o.get(k):.3g}" for k in keys] + [st[:34]])
         wcol = [0.17] + ([0.12] if grouped else []) + [0.1] * len(keys) + [0.25]
-        y = table(fig, 0.07, y - 0.022, rows, wcol, size=7.5)
-        # plots
-        ph = max(0.13, y - 0.2) if grouped else max(0.18, y - 0.2)
-        ax = fig.add_axes([0.08, 0.14, 0.5, ph])
-        for i, (rep, m) in enumerate(zip(reps, mask)):
-            pl = rep["res"]["plot"]
-            if not pl["series"]:
-                continue
-            s = next((q for q in pl["series"] if q["cls"] == "fit" and q["pts"][0][0] < 0.05 * max(1e-9, q["pts"][-1][0])), pl["series"][0])
-            xs = [p[0] for p in s["pts"]]
-            ys = [p[1] for p in s["pts"]]
-            ax.plot(xs, ys, lw=1.4 if m else 0.9, ls="-" if m else "--", color=(gcol(rep) if grouped else PAL[i % len(PAL)]) if m else GREY,
-                    label=rep["label"] + (f" ({_group(rep).lower()})" if grouped else "") + ("" if m else " (excluded)"))
-        ax.set_xlabel(_plain(reps[0]["res"]["plot"]["x"]) if reps else "")
-        ax.set_ylabel("Load (kN)")
-        ax.set_ylim(bottom=0)
-        ax.set_xlim(left=0)
-        ax.legend(fontsize=7, frameon=False)
-        ax.set_title("Load curves. Grey dashed: excluded.", fontsize=8, loc="left")
-        ax2 = fig.add_axes([0.66, 0.14, 0.27, ph])
-        ik = spec["index"]
-        vals = [rep["res"]["outputs"].get(ik) for rep in reps]
-        cols = [(gcol(rp) if grouped else ORANGE) if m else GREY for m, rp in zip(mask, reps)]
-        ax2.bar(range(len(vals)), [v if v is not None and math.isfinite(v) else 0 for v in vals], color=cols)
-        inc = [v for v, m in zip(vals, mask) if m and v is not None and math.isfinite(v)]
-        if grouped:
-            for g, c in (("dry", DRY_C), ("cond", COND_C)):
-                if math.isfinite(sm[g]["mean"]):
-                    ax2.axhline(sm[g]["mean"], color=c, lw=1, ls="--")
-        elif inc:
-            ax2.axhline(np.mean(inc), color=NAVY, lw=1)
-        ax2.set_xticks(range(len(vals)))
-        ax2.set_xticklabels([r["label"][-6:] for r in reps], rotation=45, fontsize=7)
-        ax2.set_title(f"{SHORT.get(ik, ik)} by replicate. Line: included mean." if not grouped else "St kPa. Navy dry, orange conditioned. Lines: S1, S2.", fontsize=8, loc="left")
+        LINE, BOTTOM = 0.017, 0.11
+        # the changes line sits at the bottom of page 1, so the table stops above it
+        fit1 = max(0, int((y - 0.022 - BOTTOM) / LINE) - 1)
+        fig.text(0.07, y, "Replicates" + (f" (1 to {min(fit1, len(body))} of {len(body)})" if len(body) > fit1 else ""), weight="bold", color=NAVY, fontsize=10)
+        y = table(fig, 0.07, y - 0.022, [head] + body[:fit1], wcol, size=7.5, line=LINE)
+        rest = body[fit1:]
         dev = run["settings"].get("deviations", [])
         exc = [f"{r['label']} excluded: {w}." for r, m, w in zip(reps, mask, reasons) if not m]
         msg = ("Changes from the standard: " + (" ".join(dev) if dev else "none.") + " " + " ".join(exc)).strip()
@@ -554,9 +529,84 @@ def _pdf(run, batch, mask, reasons):
                     msg += f" Only {sm[g]['n']} {name} specimens are included. The standard asks for at least {spec['min_reps']} in each subset."
         elif n_inc < spec["min_reps"]:
             msg += f" Only {n_inc} replicates are included. The standard asks for at least {spec['min_reps']}."
-        fig.text(0.07, 0.07, msg[:240], fontsize=7.5, color="#8A2E0A" if (dev or exc) else "#1B6B3A", wrap=True)
-        pdf.savefig(fig)
-        plt.close(fig)
+        for k, ln in enumerate(_wrap(msg, 130)[:3]):
+            fig.text(0.07, 0.075 - k * 0.013, ln, fontsize=7.5, color="#8A2E0A" if (dev or exc) else "#1B6B3A")
+        cur = fig
+        # rows that do not fit continue on the next pages
+        while rest:
+            cur = plt.figure(figsize=(W, H))
+            frame(cur, 0, f"{spec['name']} summary report", "Replicates, continued")
+            n = int((0.9 - 0.022 - 0.06) / LINE)
+            first = len(body) - len(rest) + 1
+            cur.text(0.07, 0.9, f"Replicates ({first} to {first + min(n, len(rest)) - 1} of {len(body)})", weight="bold", color=NAVY, fontsize=10)
+            y = table(cur, 0.07, 0.878, [head] + rest[:n], wcol, size=7.5, line=LINE)
+            rest = rest[n:]
+        # curves and the index chart: under the table when there is room, else on a page of their own
+        room = y - 0.02 - (0.13 if cur is fig else 0.08)
+        if room < (0.2 if len(reps) <= 8 else 0.26):
+            cur = plt.figure(figsize=(W, H))
+            frame(cur, 0, f"{spec['name']} summary report", "Curves and index by replicate")
+            top, bot = 0.88, 0.42
+        else:
+            top, bot = y - 0.03, (0.13 if cur is fig else 0.08)
+        many = len(reps) > 8
+        # colour by mix when labels carry one ("Mix A · R1"), so many replicates stay readable
+        groups_ = [r["label"].split("·")[0].strip() if "·" in r["label"] else None for r in reps]
+        by_mix = len(reps) > 6 and all(groups_) and 1 < len(set(groups_)) <= 8
+        mixes = list(dict.fromkeys(groups_)) if by_mix else []
+        import matplotlib.cm as cm
+        tab = [matplotlib.colors.to_hex(c) for c in cm.tab20.colors]
+        def colr(i, rep):
+            if grouped:
+                return gcol(rep)
+            if by_mix:
+                return MIXPAL[mixes.index(groups_[i]) % len(MIXPAL)]
+            return PAL[i % len(PAL)] if len(reps) <= 6 else MIXPAL[i % 8] if len(reps) <= 8 else tab[i % 20]
+        leg_h = 0.0 if not many else (0.05 if by_mix else min(0.16, 0.012 * math.ceil(len(reps) / 4) + 0.02))
+        ph = top - bot - leg_h - 0.03
+        ax = cur.add_axes([0.08, bot + leg_h + 0.03, 0.5, ph])
+        seen = set()
+        for i, (rep, m) in enumerate(zip(reps, mask)):
+            pl = rep["res"]["plot"]
+            if not pl["series"]:
+                continue
+            s = next((q for q in pl["series"] if q["cls"] == "fit" and q["pts"][0][0] < 0.05 * max(1e-9, q["pts"][-1][0])), pl["series"][0])
+            xs = [p[0] for p in s["pts"]]
+            ys = [p[1] for p in s["pts"]]
+            if by_mix:
+                lab = groups_[i] if (m and groups_[i] not in seen) else None
+                if m:
+                    seen.add(groups_[i])
+            else:
+                lab = rep["label"] + (f" ({_group(rep).lower()})" if grouped else "") + ("" if m else " (excluded)")
+            ax.plot(xs, ys, lw=(1.1 if many else 1.4) if m else 0.9, ls="-" if m else "--", color=colr(i, rep) if m else GREY, label=lab)
+        if by_mix and any(not m for m in mask):
+            ax.plot([], [], ls="--", color=GREY, lw=0.9, label="Excluded")
+        ax.set_xlabel(_plain(reps[0]["res"]["plot"]["x"]) if reps else "")
+        ax.set_ylabel("Load (kN)")
+        ax.set_ylim(bottom=0)
+        ax.set_xlim(left=0)
+        if many:
+            ax.legend(fontsize=6.5, frameon=False, ncol=4, loc="upper left", bbox_to_anchor=(0, -0.14), borderaxespad=0)
+        else:
+            ax.legend(fontsize=7, frameon=False)
+        ax.set_title("Load curves" + (", coloured by mix" if by_mix else "") + ". Grey dashed: excluded.", fontsize=8, loc="left")
+        ax2 = cur.add_axes([0.66, bot + leg_h + 0.03, 0.27, ph])
+        ik = spec["index"]
+        vals = [rep["res"]["outputs"].get(ik) for rep in reps]
+        cols = [colr(i, rp) if m else GREY for i, (m, rp) in enumerate(zip(mask, reps))] if (grouped or by_mix) else [ORANGE if m else GREY for m in mask]
+        ax2.bar(range(len(vals)), [v if v is not None and math.isfinite(v) else 0 for v in vals], color=cols)
+        inc = [v for v, m in zip(vals, mask) if m and v is not None and math.isfinite(v)]
+        if grouped:
+            for g, c in (("dry", DRY_C), ("cond", COND_C)):
+                if math.isfinite(sm[g]["mean"]):
+                    ax2.axhline(sm[g]["mean"], color=c, lw=1, ls="--")
+        elif inc:
+            ax2.axhline(np.mean(inc), color=NAVY, lw=1)
+        ax2.set_xticks(range(len(vals)))
+        short = [r["label"].split("·")[-1].strip()[-10:] for r in reps]
+        ax2.set_xticklabels(short, rotation=90 if len(reps) > 8 else 45, fontsize=7 if len(reps) <= 12 else 5.5)
+        ax2.set_title(f"{SHORT.get(ik, ik)} by replicate. Line: included mean." if not grouped else "St kPa. Navy dry, orange conditioned. Lines: S1, S2.", fontsize=8, loc="left")
 
         # one page per replicate
         for i, (rep, m, why) in enumerate(zip(reps, mask, reasons)):
@@ -618,8 +668,7 @@ def _pdf(run, batch, mask, reasons):
                 for ln in _wrap(_plain(nt), 62)[:3]:
                     fig.text(0.6, yy, ln, fontsize=7, color="#4A4A47")
                     yy -= 0.014
-            pdf.savefig(fig)
-            plt.close(fig)
+            pass
 
         # methods page
         fig = plt.figure(figsize=(W, H))
@@ -638,8 +687,10 @@ def _pdf(run, batch, mask, reasons):
                 fig.text(0.07, y, ln, fontsize=8)
                 y -= 0.016
             y -= 0.006
-        pdf.savefig(fig)
-        plt.close(fig)
+        for k, fg in enumerate(figs, 1):
+            fg.text(0.93, 0.03, f"Page {k} of {len(figs)}", fontsize=7, color="#6A6862", ha="right")
+            pdf.savefig(fg)
+            plt.close(fg)
     return bio.getvalue()
 
 

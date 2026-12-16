@@ -6,6 +6,7 @@ Major updates get a new version. Small fixes and tweaks between versions are not
 
 - Tests: HWTT (AASHTO T 324-23) at high temperature. Reads the InstroTek SmarTracker result file and profile log directly, and any CSV, TXT or XLSX table with passes and rut depth. A profile log is matched to its wheel by its data. Each wheel is one replicate.
 - HWTT results: rut depth at 5,000 passes and at the end, passes to the rut limit, SIP with creep and stripping slopes (Francken tangents, NCAT method), the end of the test as the machine recorded it, a water temperature check and a left vs. right check.
+- PDF report: the summary page no longer runs the replicate table into the plots. Long tables continue on the next page, and the curves move to their own page when there is no room. With more than six replicates, curves and bars are coloured by mix (from labels like "Mix A · R1").
 - HWTT other parameters, kept apart from the T 324-23 results, chosen for field correlation and physical meaning: RRI, CRD at 20,000 passes, SN, LC<sub>ST</sub>, and the deepest point of the rut profile.
 
 ## v0.3 (November 2026)
