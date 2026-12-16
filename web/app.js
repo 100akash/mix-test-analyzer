@@ -1590,6 +1590,11 @@
   (async function boot() {
     try {
       const r = await API("tests");
+      if (VER && r.build !== VER) {
+        // the browser kept an older engine or page from its cache: half old, half new gives odd results
+        app.innerHTML = `<div class="boot"><h1>Mix Test Analyzer</h1><p class="err">The tool was updated and your browser still has part of the old version.</p><p>Reload the page without the cache: Ctrl+Shift+R (Windows) or Cmd+Shift+R (Mac).</p></div>`;
+        return;
+      }
       S.specs = r.tests; S.order = r.order; S.soon = r.soon || {}; S.short = r.short || {}; S.tsrExtras = r.tsr_extras || []; S.tsrCond = r.tsr_cond || {};
       S.settings = defaultsFor(S.test);
       render();

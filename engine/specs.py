@@ -485,8 +485,12 @@ ORDER = {"low": ["scb", "sltscb", "dct", "idt"], "service": ["ifit", "idealct", 
 SOON = {"high": [{"key": "apa", "name": "APA", "standard": "AASHTO T 340"}]}
 
 
+# Bumped with the page's cache version (index.html), so the page can tell when the browser mixed old and new files.
+BUILD = "41"
+
+
 def public():
-    return {"tests": TESTS, "order": ORDER, "soon": SOON, "short": SHORT, "tsr_extras": TSR_EXTRAS, "tsr_cond": TSR_COND,
+    return {"build": BUILD, "tests": TESTS, "order": ORDER, "soon": SOON, "short": SHORT, "tsr_extras": TSR_EXTRAS, "tsr_cond": TSR_COND,
             "hwtt_limits": HWTT_LIMITS}
 
 
