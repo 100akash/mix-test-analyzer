@@ -22,8 +22,11 @@ It runs entirely in your browser. Your files are read in the page and never uplo
 | Low | IDT strength | AASHTO T 322-07 | Tensile strength. Creep compliance is not supported. |
 | High | HT-IDT | ASTM D8666-26 | HT-IDT strength S<sub>t,HT</sub> |
 | High | IDEAL-RT | ASTM D8360-22 | RT<sub>Index</sub>, shear strength τ<sub>f</sub> (RT<sub>Index</sub> at 7% air voids optional for cores) |
+| High | HWTT | AASHTO T 324-23 | Rut depth at 5,000 passes and at the end, passes to the rut limit, SIP with creep and stripping slopes |
 
-Low and intermediate temperature tests address cracking. TSR addresses moisture damage. High temperature tests address rutting. HWTT (AASHTO T 324) and APA (AASHTO T 340) are planned.
+Low and intermediate temperature tests address cracking. TSR addresses moisture damage. High temperature tests address rutting. APA (AASHTO T 340) is planned.
+
+HWTT reads the InstroTek SmarTracker result file (.txt) and its profile log (.log) directly, and any table with a pass column and a rut depth column. SIP follows the NCAT method (Yin, Chen and Li 2025): tangents to a Francken fit. Five other parameters from the literature (RRI, CRD, SN, LC<sub>ST</sub> and the deepest point of the profile) are shown apart from the T 324-23 results.
 
 N<sub>flex</sub> follows Yin et al. (2018). The two draft methods may change before they are published.
 
@@ -32,6 +35,7 @@ N<sub>flex</sub> follows Yin et al. (2018). The two draft methods may change bef
 1. **Test.** Pick the temperature domain (low, intermediate or high), record the test temperature, and pick the test.
 2. **Upload.** Add one file per replicate (CSV, TXT or XLSX). The tool finds time, load, LLD and CMOD columns and their units. Confirm the mapping. Time is optional for every test. Without it, the tool still processes the file but skips the loading-rate and sampling checks. If a frame records load or displacement as negative, the tool flips the sign and says so in the checks and the report. It checks the loading rate and sampling rate against the standard and plots each curve.
 3. **Process.** Choose raw or fitted data, trims, seating energy and load tare. Look at the fit. Enter the specimen dimensions and the batch details. Then run.
+   For HWTT, the files are grouped into wheels. A profile log joins the wheel whose rut it matches. Set the rut limit and, if needed, the water set point. Air voids are optional.
    For TSR, tick Conditioned for each moisture-conditioned specimen, pick the standard and the conditioning for the batch, and add optional air voids, saturation, swell and visual damage. Specimens with only a peak load can be typed in.
 4. **Results.** Mean, SD and COV of each output, with each replicate's values and checks. Remove one outlier or exclude replicates by hand. Export a zip with:
    - one Excel workbook per replicate (summary, processed data with a chart, fit details),
@@ -57,8 +61,8 @@ Then open http://localhost:8765/?local=1. The page then uses the same engine thr
 | Path | What it is |
 |---|---|
 | `index.html`, `web/` | The page. `worker.js` runs the engine in the browser with [Pyodide](https://pyodide.org). |
-| `engine/` | All calculations in Python: file reading (`parse.py`), shared fits (`core.py`), each test (`methods.py`), test definitions (`specs.py`), exports (`report.py`) and routes (`routes.py`). |
-| `examples/` | Example files, two sets per test (Mix A, Mix B), one set for TSR (three dry, three conditioned). I-FIT, IDEAL-CT, DONUT, SLT-SCB, DCT and TSR: lab records with names, IDs and dates removed. SCB and IDT strength: synthetic curves back-calculated to match published means (see below). |
+| `engine/` | All calculations in Python: file reading (`parse.py`), shared fits (`core.py`), each test (`methods.py`), HWTT (`hwtt.py`, exports in `hwtt_report.py`), test definitions (`specs.py`), exports (`report.py`) and routes (`routes.py`). |
+| `examples/` | Example files, two sets per test (Mix A, Mix B), one set for TSR (three dry, three conditioned). HWTT: SmarTracker result files and profile logs for two runs, with the test name, date and time removed. I-FIT, IDEAL-CT, DONUT, SLT-SCB, DCT, TSR and HWTT: lab records with names, IDs and dates removed. SCB and IDT strength: synthetic curves back-calculated to match published means (see below). |
 | `tools/make_examples.py` | Makes the SCB and IDT strength example files. |
 | `tests/test_engine.py` | Engine checks: `python -m pytest tests` |
 | `vendor/` | openpyxl wheels for the browser (MIT). |

@@ -11,6 +11,7 @@ import traceback
 import numpy as np
 
 import core
+import hwtt
 import parse
 import specs
 import methods
@@ -205,12 +206,22 @@ def _settings(test, st):
          "seating": spec["seating"], "tare": False, "poisson": "fixed", "mu": 0.35, "mix": "design", "window": 0.15, "av7": False}
     if test == "tsr":
         s.update({"tsr_std": "t283", "cond": "ft60", "cond_text": ""})
+    if test == "hwtt":
+        s.update({"rut_limit": 12.5, "temp_set": None, "temp_tol": 1.0})
     for k, v in (st or {}).items():
         if v is not None and v != "":
             s[k] = v
     s["start_load"] = float(s["start_load"])
     s["end_load"] = float(s["end_load"])
     s["deviations"] = []
+    if test == "hwtt":
+        s["rut_limit"] = float(s["rut_limit"])
+        s["temp_tol"] = float(s["temp_tol"])
+        if abs(s["rut_limit"] - 12.5) > 1e-9:
+            s["deviations"].append(f"Rut limit set to {s['rut_limit']:g} mm (12.5 mm is the common limit).")
+        if s.get("temp_set") not in (None, ""):
+            s["temp_set"] = float(s["temp_set"])
+        return s
     if s["mode"] != spec["mode"]:
         s["deviations"].append(f"Data mode set to {s['mode']} (default {spec['mode']}).")
     if abs(s["start_load"] - spec["start_load"]) > 1e-9 or abs(s["end_load"] - spec["end_load"]) > 1e-9:
@@ -306,18 +317,51 @@ def r_tests(body):
     return specs.public()
 
 
+def _hwtt_file(name, data):
+    """A SmarTracker result file or profile log. None for anything else."""
+    if name.lower().endswith((".xlsx", ".xlsm", ".xls")):
+        return None
+    text = hwtt._text(data)
+    kind = hwtt.sniff(text)
+    if kind == "st_txt":
+        return hwtt.read_st_txt(text)
+    if kind == "st_log":
+        return hwtt.read_st_log(text)
+    return None
+
+
+def _hwtt_info(fid, name, rd):
+    N = rd["N"]
+    return {"id": fid, "name": name, "kind": rd["kind"], "wheel": rd.get("wheel"), "rows": int(len(N)),
+            "device": rd.get("device"), "passes_end": float(np.nanmax(N)), "rut_end": float(rd["rd"][np.nanargmax(N)]),
+            "profile": rd["kind"] == "st_log", "points": int(len(rd["pos"])) if rd["kind"] == "st_log" else None,
+            "setup": rd.get("setup"), "end": (rd.get("machine") or {}).get("reason")}
+
+
 def r_parse(body):
     out = []
+    test = body.get("test")
     for f in body.get("files", []):
         name = f.get("name", "file")
         try:
             data = base64.b64decode(f["b64"]) if "b64" in f else f.get("text", "")
+            rd = _hwtt_file(name, data)
+            if rd is not None:
+                fid = _id("f")
+                FILES[fid] = {"name": name, "hwtt": rd}
+                out.append(_hwtt_info(fid, name, rd))
+                continue
             header, units, arr, meta = parse.read_table(name, data)
-            cols, roles, notes = parse.guess_columns(header, units, arr)
+            if test == "hwtt":
+                cols, roles, notes = hwtt.guess_table(header, units, arr)
+            else:
+                cols, roles, notes = parse.guess_columns(header, units, arr)
             fid = _id("f")
             FILES[fid] = {"name": name, "header": header, "units": units, "arr": arr, "meta": meta}
             tcol = roles.get("time")
             reset = bool(tcol is not None and parse.time_segment(arr[:, tcol]) > 0)
+            if test == "hwtt":
+                meta["kind"] = "table"
             out.append({"id": fid, "name": name, "rows": int(arr.shape[0]), "header": header, "cols": cols,
                         "roles": roles, "notes": notes, "signature": parse.signature(header), "meta": meta,
                         "time_reset": reset})
@@ -363,9 +407,43 @@ def r_check(body):
     return {"files": out}
 
 
+def _hwtt_wheel(f):
+    cur = _hwtt_reader(f)
+    log = FILES[f["log"]]["hwtt"] if f.get("log") and f["log"] in FILES else None
+    return cur, log
+
+
+def r_hwtt_check(body):
+    """Upload-step checks for each wheel: length, end of test, water temperature, curve. No fits."""
+    st = _settings("hwtt", body.get("settings"))
+    out = []
+    for f in body.get("files", []):
+        try:
+            cur, log = _hwtt_wheel(f)
+            N, rd, temp, flipped = hwtt._clean_curve(cur["N"], cur["rd"], cur.get("temp"))
+            if len(N) < 20:
+                raise ValueError("The rut curve has fewer than 20 rows.")
+            setup = cur.get("setup") or {}
+            set_c = st.get("temp_set") if st.get("temp_set") not in (None, "") else setup.get("temp")
+            tc = hwtt.temp_check(N, temp, set_c, st["temp_tol"])
+            end = hwtt.end_reason(cur.get("machine"), setup, N[-1], rd[-1])
+            out.append({"id": f["id"], "passes_end": float(N[-1]), "rut_end": float(rd[-1]), "rows": int(len(N)), "temp": tc,
+                        "end": end, "flipped": flipped, "profile": log is not None, "setup": setup,
+                        "plot": hwtt._pts(N, rd, 300)})
+        except Exception as e:
+            out.append({"id": f.get("id"), "error": str(e)})
+    return {"files": out}
+
+
 def r_preview(body):
     test = body["test"]
     st = _settings(test, body.get("settings"))
+    if test == "hwtt":
+        f = body["file"]
+        cur, log = _hwtt_wheel(f)
+        res = hwtt.analyze({"curve": cur, "log": log}, _clean_dims("hwtt", f.get("dims", {})), st)
+        return {"plot": res["plot"], "outputs": res["outputs"], "warnings": res["warnings"], "notes": res["notes"],
+                "checks": {}, "francken": res["francken"]}
     res = _analyze(test, body["file"], st)
     return {"plot": res["plot"], "outputs": res["outputs"], "warnings": res["warnings"], "notes": res["notes"],
             "checks": res["checks"]}
@@ -374,6 +452,14 @@ def r_preview(body):
 def r_run(body):
     test = body["test"]
     st = _settings(test, body.get("settings"))
+    if test == "hwtt":
+        reps, stored, extra = _hwtt_run(body, st)
+        rid = _id("run")
+        for old in body.get("drop", []):
+            RUNS.pop(old, None)
+        RUNS[rid] = {"test": test, "settings": st, "reps": stored, "extra": extra,
+                     "ok_idx": [i for i, r in enumerate(reps) if "error" not in r]}
+        return {"run": rid, "test": test, "settings": st, "replicates": reps, "extra": extra}
     reps = []
     stored = []
     for f in body.get("files", []):
@@ -402,6 +488,74 @@ def r_run(body):
     return {"run": rid, "test": test, "settings": st, "replicates": reps}
 
 
+# ------------------------------------------------------------------ HWTT
+def _hwtt_reader(f):
+    """Reader output for one wheel's curve file (SmarTracker file or mapped table)."""
+    F = FILES.get(f["id"])
+    if F is None:
+        raise ValueError("This file is no longer loaded. Add it again.")
+    if "hwtt" in F:
+        return F["hwtt"]
+    return hwtt.from_table(F["arr"], f.get("roles") or {}, f.get("units") or {})
+
+
+def r_hwtt_group(body):
+    """Group loaded HWTT files into wheels. A profile log joins the result file whose rut it matches."""
+    ids = body.get("ids", [])
+    curves, logs = [], []
+    for fid in ids:
+        F = FILES.get(fid)
+        if F is None:
+            continue
+        rd = F.get("hwtt")
+        (logs if rd is not None and rd["kind"] == "st_log" else curves).append(fid)
+    wheels, used = [], set()
+    for c in curves:
+        F = FILES[c]
+        rd = F.get("hwtt")
+        w = {"curve": c, "log": None, "wheel": rd.get("wheel") if rd else None}
+        if rd is not None:
+            best = None
+            for g in logs:
+                if g in used:
+                    continue
+                sc = hwtt.pair_score(rd, FILES[g]["hwtt"])
+                if sc < 0.05 and (best is None or sc < best[0]):
+                    best = (sc, g)
+            if best:
+                w["log"] = best[1]
+                used.add(best[1])
+        wheels.append(w)
+    for g in logs:  # a log with no result file is a wheel on its own: its RUT column is the curve
+        if g not in used:
+            wheels.append({"curve": g, "log": g, "wheel": None})
+    return {"wheels": wheels}
+
+
+def _hwtt_run(body, st):
+    reps, stored, outs = [], [], []
+    for i, f in enumerate(body.get("files", [])):
+        label = f.get("label") or f"Wheel {i + 1}"
+        fname = FILES.get(f["id"], {}).get("name")
+        lname = FILES.get(f.get("log"), {}).get("name") if f.get("log") else None
+        try:
+            cur = _hwtt_reader(f)
+            log = FILES[f["log"]]["hwtt"] if f.get("log") else None
+            dims = _clean_dims("hwtt", f.get("dims", {}))
+            res = hwtt.analyze({"curve": cur, "log": log}, dims, st)
+            checks = {"temp": res["temp"], "end": res["end"], "dims": _dims("hwtt", dims)}
+            reps.append({"id": f["id"], "label": label, "file": fname, "log": lname, "outputs": res["outputs"],
+                         "checks": checks, "warnings": res["warnings"], "notes": res["notes"], "plot": res["plot"],
+                         "profile": res["profile"], "dims": dims, "setup": res["setup"], "device": res["device"],
+                         "francken": res["francken"], "yin": res["yin"], "machine": res["machine"]})
+            stored.append({"label": label, "file": fname, "log": lname, "log_data": log, "res": res, "dims": dims, "raw_dims": f.get("dims", {}),
+                           "mapping": {"roles": f.get("roles") or {}, "units": f.get("units") or {}}})
+            outs.append(res["outputs"])
+        except Exception as e:
+            reps.append({"id": f["id"], "label": label, "file": fname, "error": str(e)})
+    return reps, stored, {"replicates": hwtt.replicate_check(outs) if len(outs) == 2 else None}
+
+
 def r_export(body):
     import report  # needs openpyxl and matplotlib, loaded on first export
     run = RUNS.get(body.get("run"))
@@ -411,7 +565,7 @@ def r_export(body):
     return {"name": name, "b64": base64.b64encode(data).decode("ascii")}
 
 
-ROUTES = {"tests": r_tests, "parse": r_parse, "forget": r_forget, "check": r_check, "preview": r_preview,
+ROUTES = {"tests": r_tests, "parse": r_parse, "hwtt_group": r_hwtt_group, "hwtt_check": r_hwtt_check, "forget": r_forget, "check": r_check, "preview": r_preview,
           "run": r_run, "export": r_export}
 
 

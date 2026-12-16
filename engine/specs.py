@@ -405,6 +405,61 @@ TESTS["tsr"] = {
              "Lottman, R.P. (1982). Predicting moisture-induced damage to asphaltic concrete: field evaluation. NCHRP Report 246, Transportation Research Board. https://trid.trb.org/view/180935"],
 }
 
+TESTS["hwtt"] = {
+    "name": "HWTT",
+    "kind": "wheel",
+    "domain": "high",
+    "standard": "AASHTO T 324-23",
+    "geometry": "wheel tracking in water",
+    "control": "passes", "control_label": "Wheel passes",
+    "rate": 52.0, "rate_tol": 2.0, "rate_unit": "passes/min",
+    "min_hz": None,
+    "needs": ["passes", "rut"], "optional": ["temp"],
+    "mode": "raw",
+    "start_load": 0.0, "end_load": 0.0,
+    "seating": False, "seating_note": "Not used.",
+    "fit_note": "Rut depth as recorded: the mean of the middle five points (−46 to +46 mm about the centre, T 324-23). SIP is the meeting point of the creep and stripping tangents of a Francken fit (NCAT, NRRA 2025).",
+    "dims": [
+    ],
+    "dims_note": "Air voids are optional. They go into the report.",
+    "temp_note": "Temp: by binder grade or agency, often 50 °C",
+    "min_reps": 2,
+    "index": "RD5k",
+    "outputs": [
+        {"key": "RD5k", "label": "Rut depth at 5,000 passes", "unit": "mm", "dp": 2, "main": True},
+        {"key": "RD_end", "label": "Rut depth at the end", "unit": "mm", "dp": 2, "main": True},
+        {"key": "N_end", "label": "Passes at the end", "unit": "", "dp": 0, "main": True},
+        {"key": "N_limit", "label": "Passes to the rut limit", "unit": "", "dp": 0, "main": True},
+        {"key": "SIP", "label": "Stripping inflection point SIP", "unit": "passes", "dp": 0, "main": True},
+        {"key": "CS", "label": "Creep slope", "unit": "mm/1,000 passes", "dp": 3, "main": True},
+        {"key": "SS", "label": "Stripping slope", "unit": "mm/1,000 passes", "dp": 3, "main": True},
+
+        {"key": "RD10k", "label": "Rut depth at 10,000 passes", "unit": "mm", "dp": 2},
+        {"key": "RD15k", "label": "Rut depth at 15,000 passes", "unit": "mm", "dp": 2},
+        {"key": "RD20k", "label": "Rut depth at 20,000 passes", "unit": "mm", "dp": 2},
+        {"key": "RD_max", "label": "Largest rut depth recorded", "unit": "mm", "dp": 2},
+        {"key": "T_mean", "label": "Mean water temperature", "unit": "°C", "dp": 1},
+        {"key": "ratio", "label": "Stripping to creep slope ratio", "unit": "", "dp": 2},
+        {"key": "fr_r2", "label": "Francken fit R²", "unit": "", "dp": 4},
+        {"key": "SN", "label": "Stripping number SN, inflection of the Francken fit (NCAT)", "unit": "passes", "dp": 0, "other": True},
+        {"key": "LCST", "label": "LC<sub>ST</sub>, stripping life (Yin et al. 2014)", "unit": "passes", "dp": 0, "other": True},
+        {"key": "CRD20k", "label": "Corrected rut depth CRD at 20,000 passes (Yin et al. 2020)", "unit": "mm", "dp": 2, "other": True},
+        {"key": "RRI", "label": "Rutting resistance index RRI (Wen et al. 2016)", "unit": "", "dp": 0, "other": True},
+        {"key": "P_deep", "label": "Deepest point at the end (profile file)", "unit": "mm", "dp": 2, "other": True},
+        {"key": "P_deep_at", "label": "Position of the deepest point (profile file)", "unit": "mm", "dp": 0, "other": True},
+    ],
+    "table": ["RD5k", "N_end", "RD_end", "N_limit", "SIP"],
+    "refs": ["AASHTO T 324-23. Hamburg Wheel-Track Testing of Compacted Asphalt Mixtures.",
+             "Yin, F., Chen, C., and Li, Q. (2025). Standardization of SIP Calculation for Hamburg Wheel Tracking Test. Final Report NRRA202603, Minnesota Department of Transportation. https://rosap.ntl.bts.gov/view/dot/92400",
+             "Francken, L. (1977). Permanent deformation law of bituminous road mixes in repeated triaxial compression. Proceedings of the 4th International Conference on the Structural Design of Asphalt Pavements, Ann Arbor, 483-496.",
+             "Yin, F., Arámbula, E., Lytton, R., Epps Martin, A., and Garcia Cucalon, L. (2014). Novel method for moisture susceptibility and rutting evaluation using Hamburg wheel tracking test. Transportation Research Record, 2446, 1-7. https://doi.org/10.3141/2446-01",
+             "Yin, F., Chen, C., West, R., Epps Martin, A., and Arámbula-Mercado, E. (2020). Determining the relationship among Hamburg wheel-tracking test parameters and correlation to field performance of asphalt pavements. Transportation Research Record, 2674(4), 281-291.",
+             "Wen, H., Wu, S., Mohammad, L.N., Zhang, W., Shen, S., and Faheem, A. (2016). Long-term field rutting and moisture susceptibility performance of warm-mix asphalt pavement. Transportation Research Record, 2575, 103-112. https://doi.org/10.3141/2575-11"],
+}
+
+# HWTT settings shown on the processing step.
+HWTT_LIMITS = [12.5, 10.0, 20.0]
+
 # Optional per-specimen entries for TSR: key, label, unit, which subset, which standard (None = both).
 TSR_EXTRAS = [
     {"key": "av", "label": "Air voids", "unit": "%", "who": "all", "std": None},
@@ -421,17 +476,18 @@ TSR_COND = {"ft60": "Freeze-thaw, then 60 °C 24 h", "w60": "60 °C 24 h", "othe
 SHORT = {"Pmax": "Pmax kN", "u0": "u0 mm", "Gf": "Gf J/m²", "m_abs": "|m| kN/mm", "FI": "FI", "m75_abs": "|m75| N/m",
          "CT": "CT index", "Nflex": "Nflex", "l75": "l75 mm", "P100": "P100 kN", "l100": "l100 mm", "S75_abs": "|S75| kN/mm",
          "DI": "DI", "KIC": "KIC", "S": "S kN/mm", "Gf_pre": "Gf-pre J/m²", "LCI": "LCI", "t_peak": "t peak s",
-         "rate": "Rate mm/s", "St": "St MPa", "St_psi": "St psi",
+         "rate": "Rate mm/s", "RD5k": "Rut 5k mm", "N_end": "Passes", "RD_end": "Rut end mm", "N_limit": "To limit", "SIP": "SIP", "St": "St MPa", "St_psi": "St psi",
          "St_HT": "St,HT kPa", "tau": "τf kPa", "RT": "RTIndex", "ITS": "St kPa", "TSR": "TSR", "S1": "S1 kPa", "S2": "S2 kPa"}
 
-ORDER = {"low": ["scb", "sltscb", "dct", "idt"], "service": ["ifit", "idealct", "donut", "tsr"], "high": ["htidt", "idealrt"]}
+ORDER = {"low": ["scb", "sltscb", "dct", "idt"], "service": ["ifit", "idealct", "donut", "tsr"], "high": ["htidt", "idealrt", "hwtt"]}
 
 # Shown greyed out on the High card row. Not processed yet.
-SOON = {"high": [{"key": "hwtt", "name": "HWTT", "standard": "AASHTO T 324"}, {"key": "apa", "name": "APA", "standard": "AASHTO T 340"}]}
+SOON = {"high": [{"key": "apa", "name": "APA", "standard": "AASHTO T 340"}]}
 
 
 def public():
-    return {"tests": TESTS, "order": ORDER, "soon": SOON, "short": SHORT, "tsr_extras": TSR_EXTRAS, "tsr_cond": TSR_COND}
+    return {"tests": TESTS, "order": ORDER, "soon": SOON, "short": SHORT, "tsr_extras": TSR_EXTRAS, "tsr_cond": TSR_COND,
+            "hwtt_limits": HWTT_LIMITS}
 
 
 def std_name(test, st=None):

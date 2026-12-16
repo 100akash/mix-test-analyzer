@@ -19,13 +19,18 @@
     run: null, manual: {}, reasons: {}, outlier: false, curveSel: "all",
     exp: { format: "xlsx", include_excluded: true }, busy: false,
     no: 1, nextNo: 2, exported: false, batches: [],  // batches: earlier batches kept for comparison this session
+    wheels: [], hw: {}, showTemp: false, profSel: null,  // HWTT: files grouped into wheels, and upload checks per wheel
   };
   const spec = () => S.specs[S.test];
   const isTSR = (t = S.test) => !!(S.specs && S.specs[t] && S.specs[t].grouped);
+  const isHW = (t = S.test) => !!(S.specs && S.specs[t] && S.specs[t].kind === "wheel");
+  const fileById = (id) => S.files.find((f) => f.id === id);
   // Standard as plain text. TSR follows the standard picked for the batch.
   const stdName = (sp, st) => (sp.standards ? sp.standards[(st || {}).tsr_std || "t283"] : sp.standard_plain || sp.standard.replace(/<[^>]+>/g, ""));
   // Files, plus typed peak loads for TSR. Each has an id and a name.
-  const specimens = () => S.files.concat(isTSR() ? S.typed : []);
+  // HWTT: one specimen per wheel. Its id is the id of the file that holds its rut curve.
+  const specimens = () => isHW() ? S.wheels.map((w) => ({ id: w.curve, name: (fileById(w.curve) || {}).name || "", log: w.log, wheel: w.wheel }))
+    : S.files.concat(isTSR() ? S.typed : []);
   const typedOk = (p) => { const v = parseFloat(String(p.peak).replace(",", ".")); return isFinite(v) && v > 0; };
   const subsetCount = () => { const sp = specimens().filter((f) => !f.typed || typedOk(f)); const c = sp.filter((f) => S.cond[f.id]).length; return { dry: sp.length - c, cond: c }; };
 
@@ -57,21 +62,26 @@
     t.className = "toast show" + (bad ? " bad" : "") + (act ? " act" : "");
     clearTimeout(toast._t); toast._t = setTimeout(() => (t.className = "toast"), act ? 9000 : bad ? 6000 : 3000);
   };
-  const ROLE_LABEL = { time: "Time", load: "Load", load2: "Load 2 (averaged)", lld: "LLD", lld2: "LLD 2 (averaged)", cmod: "CMOD", ignore: "Ignore" };
+  const ROLE_LABEL = { time: "Time", load: "Load", load2: "Load 2 (averaged)", lld: "LLD", lld2: "LLD 2 (averaged)", cmod: "CMOD", ignore: "Ignore",
+    passes: "Passes", rut: "Rut depth", temp: "Water temperature" };
   const UNITS = {
     time: [["s", "s"], ["ms", "ms"], ["min", "min"]],
     load: [["kn", "kN"], ["n", "N"], ["lbf", "lbf"], ["kip", "kip"]],
     disp: [["mm", "mm"], ["in", "in"], ["um", "µm"]],
+    rut: [["mm", "mm"], ["in", "in"]],
+    temp: [["c", "°C"], ["f", "°F"]],
   };
-  const unitKind = (role) => (role === "time" ? "time" : ["load", "load2"].includes(role) ? "load" : ["lld", "lld2", "cmod"].includes(role) ? "disp" : null);
-  const unitText = (u) => ({ kn: "kN", n: "N", lbf: "lbf", kip: "kip", mm: "mm", in: "in", um: "µm", s: "s", ms: "ms", min: "min" }[u] || u || "");
+  const unitKind = (role) => (role === "time" ? "time" : ["load", "load2"].includes(role) ? "load" : ["lld", "lld2", "cmod"].includes(role) ? "disp"
+    : role === "rut" ? "rut" : role === "temp" ? "temp" : null);
+  const unitText = (u) => ({ kn: "kN", n: "N", lbf: "lbf", kip: "kip", mm: "mm", in: "in", um: "µm", s: "s", ms: "ms", min: "min", c: "°C", f: "°F" }[u] || u || "");
 
   /* ------------------------------------------------------------ steps bar */
   const STEPS = ["Test", "Upload", "Process", "Results"];
   function canGo(n) {
     if (n === 1) return true;
     if (n === 2) return !!S.test;
-    if (n === 3) return (S.files.length > 0 || (isTSR() && S.typed.some(typedOk))) && allConfirmed() && S.typed.every((p) => !isTSR() || typedOk(p));
+    if (n === 3) return (S.files.length > 0 || (isTSR() && S.typed.some(typedOk))) && allConfirmed() && S.typed.every((p) => !isTSR() || typedOk(p))
+      && (!isHW() || S.wheels.length > 0);
     if (n === 4) return !!S.run;
     return false;
   }
@@ -79,6 +89,7 @@
     if (n === 1) return S.test && String(S.temp).trim() !== "" ? "done" : "todo";
     if (n === 2) {
       if (!specimens().length || (S.seen || 1) < 2) return "todo";
+      if (isHW()) return allConfirmed() && canGo(3) && S.wheels.every((w) => S.hw[w.curve] && !S.hw[w.curve].error) ? "done" : "attn";
       const bad = S.files.some((f) => { const c = S.checks[f.id]; return !c || c.error || (c.rate && c.rate.ok === false) || (c.hz && c.hz.ok === false); });
       const few = isTSR() && (() => { const c = subsetCount(); return c.dry < spec().min_reps || c.cond < spec().min_reps; })();
       return allConfirmed() && canGo(3) && !bad && !few ? "done" : "attn";
@@ -119,6 +130,14 @@
       const gs = groups(), open = gs.findIndex(([s]) => !S.confirmed[s]);
       const bad = S.files.filter((f) => { const c = S.checks[f.id]; return c && ((c.rate && c.rate.ok === false) || (c.hz && c.hz.ok === false)); }).length;
       const sc = subsetCount(), few = isTSR() && (sc.dry < spec().min_reps || sc.cond < spec().min_reps);
+      if (isHW()) {
+        const err = S.wheels.filter((w) => S.hw[w.curve] && S.hw[w.curve].error).length;
+        if (!S.files.length) { txt = "Add the files for each wheel, or load the example files to try the tool."; btn = `<button class="btn small" data-act="examples">Load example files</button>`; }
+        else if (open >= 0) { txt = `Check the columns of the table file and confirm them.`; btn = `<button class="btn primary small" data-act="gconfirm" data-sig="${esc(gs[open][0])}">Show mapping</button>`; }
+        else if (err) { txt = `${err} wheel${err === 1 ? "" : "s"} could not be read. Remove ${err === 1 ? "it" : "them"} or fix the mapping.`; }
+        else { txt = `${S.wheels.length} wheel${S.wheels.length === 1 ? "" : "s"} read. Continue to processing.`; btn = `<button class="btn primary small" data-go="3">Continue to processing</button>`; }
+        return `<div class="guide"><span class="pill">Next</span><span class="gt">${txt}</span>${btn}</div>`;
+      }
       if (!S.files.length && !(isTSR() && S.typed.length)) { txt = isTSR() ? "Add one file per specimen, or type peak loads below. Then tick Conditioned for each conditioned specimen." : EXAMPLES[S.test] ? "Add one file per replicate, or load the example files to try the tool." : "Add one file per replicate."; btn = EXAMPLES[S.test] ? `<button class="btn small" data-act="examples">Load example files</button>` : ""; }
       else if (open >= 0) { txt = `Check the column mapping for Format ${String.fromCharCode(65 + open)} and confirm it.`; btn = `<button class="btn primary small" data-act="gconfirm" data-sig="${esc(gs[open][0])}">Show mapping</button>`; }
       else if (isTSR() && !canGo(3)) { txt = "Type a peak load for each typed specimen, or remove the empty rows."; }
@@ -135,7 +154,7 @@
       if (nW) txt = `${nW} replicate${nW === 1 ? " has" : "s have"} warnings. Read them in the Replicates table, then export.`;
       else if (!enoughReps() && sp4.grouped) txt = `Fewer than ${sp4.min_reps} specimens are included in a subset. ${esc(stdName(sp4, S.run.settings))} asks for at least ${sp4.min_reps} in each. Export, or include more.`;
       else if (nI < sp4.min_reps) txt = `Only ${nI} replicate${nI === 1 ? " is" : "s are"} included. ${esc(sp4.standard_plain || sp4.standard)} asks for at least ${sp4.min_reps}. Export, or include more.`;
-      else if (cv != null && cv > COV_FLAG) txt = `All checks pass, but the ${esc(S.short[sp4.index] || sp4.index)} COV is ${cv.toFixed(1)}%${sp4.grouped ? " in a subset" : ""}. Look at the curves for an outlier, then export.`;
+      else if (cv != null && cv > COV_FLAG && S.run.test !== "hwtt") txt = `All checks pass, but the ${esc(S.short[sp4.index] || sp4.index)} COV is ${cv.toFixed(1)}%${sp4.grouped ? " in a subset" : ""}. Look at the curves for an outlier, then export.`;
       else txt = "All replicates pass their checks. Review the results, then export.";
       btn = `<button class="btn primary small" data-act="export" ${S.busy ? "disabled" : ""}>${S.busy ? '<span class="busy"></span> Building files' : "Export results (.zip)"}</button>`;
       if (S.exported && !S.busy) { txt = "Results exported. To compare mixes, process another batch with the same test."; btn = `<button class="btn primary small" data-act="newbatch">Process another batch</button>`; }
@@ -245,6 +264,7 @@
   }
   const fmtRate = (r) => (r < 0.01 ? String(r) : String(+r.toFixed(3)));
   function needsText(t) {
+    if (t.kind === "wheel") return "rut depth vs. passes for each wheel (machine file or table)";
     if (t.grouped) return "load, or a typed peak load (time and deformation for the rate check)";
     if (t.needs.length === 1) return "load (time and LLD for the rate check)";
     const m = { time: "time", load: "load", lld: "LLD", cmod: "CMOD" };
@@ -257,7 +277,7 @@
   /* ------------------------------------------------------------ step 2: upload */
   function groups() {
     const g = new Map();
-    S.files.forEach((f) => { if (!g.has(f.signature)) g.set(f.signature, []); g.get(f.signature).push(f); });
+    S.files.forEach((f) => { if (!f.cols) return; if (!g.has(f.signature)) g.set(f.signature, []); g.get(f.signature).push(f); });
     return [...g.entries()];
   }
   function allConfirmed() { return groups().every(([sig]) => S.confirmed[sig]); }
@@ -288,30 +308,34 @@
     const nReview = gs.filter(([s]) => !S.confirmed[s]).reduce((a, [, fs]) => a + fs.length, 0);
     const prevB = S.batches.length ? S.batches.reduce((a, b) => (b.no > a.no ? b : a)) : null;
     const batchNote = prevB ? `<p class="batchnote">Batch ${S.no}. ${S.batches.length === 1 ? esc(batchName(prevB)) + " is" : S.batches.length + " earlier batches are"} kept for comparison.${!S.files.length ? ` <button class="linkbtn" data-act="lastbatch">Back to ${esc(batchName(prevB))} results</button>` : ""}</p>` : "";
+    const HW = isHW();
     return `<section class="stack"><h1>Upload test files</h1>
-      <p class="lead">Add one file per replicate. The tool reads each file's columns, guesses time, load, LLD and CMOD, and asks you to confirm.</p>${batchNote}</section>
+      <p class="lead">${HW ? "Add the files for each wheel. Machine result files are read directly. A profile log is matched to its wheel by its data. Any other table needs its columns confirmed once."
+        : "Add one file per replicate. The tool reads each file's columns, guesses time, load, LLD and CMOD, and asks you to confirm."}</p>${batchNote}</section>
       <div class="grid-side">
         <section class="card">
           <div class="drop" id="drop"><svg width="40" height="40" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M5 20h14" stroke="#13294B" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
-            <strong>Drop CSV, TXT or XLSX files here</strong><span class="small muted">Select several at once.</span>
-            <div class="row"><label class="btn navy">Browse files<input type="file" id="fileinput" multiple accept=".csv,.txt,.tsv,.dat,.xlsx,.xlsm" class="hidden"></label>
+            <strong>${HW ? "Drop result files, profile logs, CSV or XLSX here" : "Drop CSV, TXT or XLSX files here"}</strong><span class="small muted">Select several at once.${HW ? " One wheel is one replicate." : ""}</span>
+            <div class="row"><label class="btn navy">Browse files<input type="file" id="fileinput" multiple accept=".csv,.txt,.tsv,.dat,.log,.xlsx,.xlsm" class="hidden"></label>
             ${EXAMPLES[S.test] ? `<button class="btn" data-act="examples">Load example files</button>` : ""}</div>
-            <span class="small muted">${!EXAMPLES[S.test] ? "Example files for this test are coming soon." : ["scb", "idt"].includes(S.test) ? "Example files are synthetic curves. Mix A first, then Mix B for a second batch." : isTSR() ? "Example files are lab records with names and dates removed: three dry and three conditioned specimens." : "Example files are lab records with names and dates removed. Mix A first, then Mix B for a second batch."}</span>
+            <span class="small muted">${!EXAMPLES[S.test] ? "Example files for this test are coming soon." : HW ? "Example files are machine files with the test name, date and time removed: Mix A ran 20,000 passes, Mix B stopped early." : ["scb", "idt"].includes(S.test) ? "Example files are synthetic curves. Mix A first, then Mix B for a second batch." : isTSR() ? "Example files are lab records with names and dates removed: three dry and three conditioned specimens." : "Example files are lab records with names and dates removed. Mix A first, then Mix B for a second batch."}</span>
           </div>
           ${errs}
-          ${gs.length ? `<div class="groups">${gHtml}</div>
+          ${HW && S.files.length ? wheelsList() : ""}
+          ${gs.length && HW ? `<div class="groups">${gHtml}</div>` : ""}
+          ${gs.length && !HW ? `<div class="groups">${gHtml}</div>
           <div class="row small filesfoot"><span class="muted">${S.files.length} file${S.files.length === 1 ? "" : "s"} added. Remove any file you did not mean to add.</span><span class="spacer"></span><button class="linkbtn rmall" data-act="rmall">Remove all files</button></div>` : ""}
         </section>
-        <section class="card"><h3>What the tool needs for ${esc(sp.name)}</h3>
+        ${HW ? hwNeedsCard() : `<section class="card"><h3>What the tool needs for ${esc(sp.name)}</h3>
           <p class="small"><strong>Needs:</strong> ${needsText(sp)}</p>
           <p class="small muted">${sp.control_label} at ${fmtRate(sp.rate)} ${sp.rate_unit}. Target ${esc(rateTarget(sp))}. ${sp.min_hz ? `Sampling at least ${sp.min_hz} Hz.` : "Sampling is reported. The standards set no minimum."}</p>
           ${sp.tol_note ? `<p class="small muted">${esc(sp.tol_note)}</p>` : ""}${sp.tol_text ? `<p class="small muted">${esc(sp.tol_text)}</p>` : ""}
           ${sp.grouped ? `<p class="small muted">Map the deformation (LVDT) column as LLD for the rate check. Tick Conditioned for each moisture-conditioned specimen. Unticked specimens are the dry subset.</p>` : ""}
           <p class="small muted">Units are read from the header or units row. When a file does not say, the tool guesses from the values and asks you to check.</p>
-        </section>
+        </section>`}
       </div>
-      ${S.active ? mappingCard(gs.find(([s]) => s === S.active)) : ""}
-      ${S.files.length ? checksCard() : ""}
+      ${S.active && gs.find(([s]) => s === S.active) ? mappingCard(gs.find(([s]) => s === S.active)) : ""}
+      ${S.files.length ? (HW ? hwChecksCard() : checksCard()) : ""}
       ${isTSR() ? typedCard() : ""}
       <div class="foot"><button class="btn" data-go="1">Back</button>
         <span class="spacer"></span>${nReview ? `<span class="small warn">${nReview} file${nReview === 1 ? "" : "s"} need${nReview === 1 ? "s" : ""} the mapping confirmed</span>` : ""}${isTSR() && specimens().length ? (() => { const c = subsetCount(); return `<span class="small ${c.dry < sp.min_reps || c.cond < sp.min_reps ? "warn" : "muted"}">Dry ${c.dry} · Conditioned ${c.cond}</span>`; })() : ""}
@@ -323,7 +347,7 @@
   }
   function mappingCard([sig, fs]) {
     const f = fs[0], sp = spec();
-    const roles = ["time", "load", "load2", "lld", "lld2", "cmod", "ignore"];
+    const roles = isHW() ? ["passes", "rut", "temp", "ignore"] : ["time", "load", "load2", "lld", "lld2", "cmod", "ignore"];
     const rows = f.cols.map((c) => {
       const kind = unitKind(c.role);
       const unitSel = kind ? `<select data-act="unit" data-i="${c.index}" aria-label="Unit for ${esc(c.name)}">${UNITS[kind].map(([v, l]) => `<option value="${v}" ${c.unit === v ? "selected" : ""}>${l}</option>`).join("")}</select>
@@ -340,8 +364,9 @@
     }).join("");
     const miss = missingRoles(f);
     const notes = [...f.notes];
-    if (!f.cols.some((c) => c.role === "cmod") && !sp.needs.includes("cmod")) notes.push(`No CMOD column found. ${sp.name} does not need one.`);
-    if (!f.cols.some((c) => c.role === "time") && sp.optional.includes("time")) notes.push("No time column found. The tool still processes the file, but it cannot check the loading rate or sampling.");
+    if (isHW()) { if (!f.cols.some((c) => c.role === "temp")) notes.push("No temperature column. The water temperature will not be checked."); }
+    else if (!f.cols.some((c) => c.role === "cmod") && !sp.needs.includes("cmod")) notes.push(`No CMOD column found. ${sp.name} does not need one.`);
+    if (!isHW() && !f.cols.some((c) => c.role === "time") && sp.optional.includes("time")) notes.push("No time column found. The tool still processes the file, but it cannot check the loading rate or sampling.");
     return `<section class="card"><div class="row"><h3>${mark(S.confirmed[sig] ? "done" : "attn")}Column mapping · ${fs.length} file${fs.length === 1 ? "" : "s"} with this header</h3><span class="spacer"></span>
         ${S.confirmed[sig] ? '<span class="chip ok">✓ Confirmed</span>' : `<button class="btn primary small" data-act="confirm" data-sig="${esc(sig)}" ${miss.length ? "disabled" : ""}>Confirm mapping</button>`}</div>
       <div class="tblwrap"><table class="tbl"><thead><tr><th>Column in file</th><th>Unit</th><th>First values</th><th>Role ${help(HELP.role)}</th><th>Note</th></tr></thead><tbody>${rows}</tbody></table></div>
@@ -396,9 +421,11 @@
     const t = S.specs[test];
     const d = { mode: t.mode, start_load: t.start_load, end_load: t.end_load, seating: t.seating, tare: false, poisson: "fixed", mu: 0.35, mix: "design", window: 0.15, av7: false };
     if (t.grouped) Object.assign(d, { tsr_std: "t283", cond: "ft60", cond_text: "" });
+    if (t.kind === "wheel") Object.assign(d, { rut_limit: 12.5, temp_set: "", temp_tol: 1.0 });
     return d;
   }
   function viewProcess() {
+    if (isHW()) return viewProcessHW();
     const sp = spec(), st = S.settings;
     const std = stdName(sp, st);
     const dev = [];
@@ -479,7 +506,11 @@
   }
   const bf = (k, l, ph) => `<label class="f">${l}<input type="text" data-batch="${k}" value="${esc(S.batch[k])}"${ph ? ` placeholder="${ph}"` : ""}></label>`;
   function rmBtn(f) { return `<button class="x" type="button" data-act="rmfile" data-id="${esc(f.id)}" title="Remove this file" aria-label="Remove ${esc(f.name)}">✕</button>`; }
-  function label(f) { return S.labels[f.id] != null ? S.labels[f.id] : stem(f.name); }
+  function label(f) {
+    if (S.labels[f.id] != null) return S.labels[f.id];
+    if (f.wheel) return f.wheel === "left" ? "Left" : "Right";
+    return stem(f.name);
+  }
 
   /* dimensions: per file, per key: {v: [readings] or number, ok: confirmed} */
   function dimRow(fid) {
@@ -503,7 +534,7 @@
   }
   function dimsReady(fid) {
     const row = dimRow(fid);
-    return spec().dims.every((d) => d.derived || row[d.key].ok || dimValue(fid, d) != null && row[d.key].vals.some((x) => x !== "" && isFinite(parseFloat(x))));
+    return spec().dims.every((d) => d.derived || d.optional || row[d.key].ok || dimValue(fid, d) != null && row[d.key].vals.some((x) => x !== "" && isFinite(parseFloat(x))));
   }
   function dimsFor(fid) {
     const out = {};
@@ -548,7 +579,7 @@
         const n = S.dimMode === "ind" ? (d.readings || 1) : 1;
         const ins = Array.from({ length: n }, (_, i) => {
           const v = r.vals[i] || "";
-          const pend = !v && !r.ok;
+          const pend = !v && !r.ok && !d.optional;
           const val = v || (r.ok && i === 0 && n === 1 && d.default != null ? "" : "");
           return `<input type="text" inputmode="decimal" class="num${pend ? " pending" : ""}" data-dim="${f.id}" data-k="${d.key}" data-i="${i}" value="${esc(val)}" placeholder="${d.default != null ? d.default : ""}" aria-label="${esc(d.label)} ${n > 1 ? "reading " + (i + 1) : ""} for ${esc(label(f))}">`;
         }).join("");
@@ -557,21 +588,21 @@
       const ready = dimsReady(f.id);
       const dv = dimsFor(f.id);
       const bad = sp.dims.filter((d) => d.lo != null && !inRange(d, dv[d.key]));
-      const chk = !ready ? `<button class="btn soft small" data-act="acceptrow" data-id="${f.id}">Accept defaults</button>` :
+      const chk = isHW() ? `<span class="muted small">Optional</span>` : !ready ? `<button class="btn soft small" data-act="acceptrow" data-id="${f.id}">Accept defaults</button>` :
         bad.length ? `<span class="warn small">! ${bad.map((d) => d.key).join(", ")} outside ${esc(sp.standard_plain || sp.standard.replace(/<[^>]+>/g, ""))}</span>` : `<span class="ok small">✓ Within ${esc(sp.standard_plain || sp.standard.replace(/<[^>]+>/g, ""))}</span>`;
       const extCells = ext.map((x) => x.who === "cond" && !S.cond[f.id] ? `<td class="n muted">–</td>`
         : `<td class="n"><input type="text" inputmode="decimal" class="num" data-ext="${f.id}" data-k="${x.key}" value="${esc(row.x[x.key] || "")}" placeholder="optional" aria-label="${esc(x.label)} for ${esc(label(f))}"></td>`).join("");
       return `<tr><td><input type="text" data-label="${f.id}" value="${esc(label(f))}" style="width:150px" aria-label="Specimen name"><div class="small muted">${esc(f.typed ? "Typed peak" : f.name)}</div></td>${sp.grouped ? `<td>${subsetChip(S.cond[f.id])}</td>` : ""}${cells}
         <td class="n"><input type="text" inputmode="decimal" class="num" data-av="${f.id}" value="${esc(row.av.vals[0])}" placeholder="optional"></td>${extCells}
         ${sp.grouped ? `<td><label class="condchk"><input type="checkbox" data-act="cracked" data-id="${f.id}" ${row.cracked ? "checked" : ""}><span>Seen</span></label></td>` : ""}
-        <td>${chk}</td><td class="rm">${f.typed ? `<button class="x" type="button" data-act="rmtyped" data-id="${esc(f.id)}" title="Remove this row" aria-label="Remove ${esc(label(f))}">✕</button>` : rmBtn(f)}</td></tr>`;
+        <td>${chk}</td><td class="rm">${isHW() ? `<button class="x" type="button" data-act="rmwheel" data-id="${esc(f.id)}" title="Remove this wheel's files" aria-label="Remove ${esc(label(f))}">✕</button>` : f.typed ? `<button class="x" type="button" data-act="rmtyped" data-id="${esc(f.id)}" title="Remove this row" aria-label="Remove ${esc(label(f))}">✕</button>` : rmBtn(f)}</td></tr>`;
     }).join("");
     return `<section class="card"><div class="row"><h3>${mark(specimens().every((f) => dimsReady(f.id)) ? "done" : "attn")}${sp.grouped ? "Specimens" : "Specimen dimensions"}</h3><span class="spacer"></span>
-        <div class="seg" role="group"><button data-act="dimmode" data-v="avg" aria-pressed="${S.dimMode === "avg"}">Averaged values</button><button data-act="dimmode" data-v="ind" aria-pressed="${S.dimMode === "ind"}">Individual readings</button></div>
+        ${isHW() ? "" : `<div class="seg" role="group"><button data-act="dimmode" data-v="avg" aria-pressed="${S.dimMode === "avg"}">Averaged values</button><button data-act="dimmode" data-v="ind" aria-pressed="${S.dimMode === "ind"}">Individual readings</button></div>`}
         <button class="btn small" data-act="paste">Paste from Excel</button>${specimens().every((f) => dimsReady(f.id)) ? "" : '<button class="btn soft small" data-act="acceptall">Accept all defaults</button>'}</div>
       <div class="tblwrap"><table class="tbl${sp.grouped ? " wide" : ""}"><thead><tr><th>Specimen</th>${head}</tr></thead><tbody>${rows}</tbody></table></div>
       ${sp.grouped ? `<p class="small muted">Air voids, saturation, swell and damage are optional. They go into the report. Air voids outside 7.0 ± 0.5% and saturation after partial saturation outside 70 to 80% are flagged, not removed. Visual damage uses the 0 to 5 scale.</p>` : ""}
-      <p class="small muted">Grey values are nominals. Type a value or accept the default for each specimen. ${esc(sp.dims_note)}${sp.dims.some((d) => d.derived) ? " Ligament fills from r − a unless you measured it." : ""}${S.dimMode === "ind" ? " Individual readings are averaged." : ""}</p>
+      <p class="small muted">${isHW() ? "" : "Grey values are nominals. Type a value or accept the default for each specimen. "}${esc(sp.dims_note)}${sp.dims.some((d) => d.derived) ? " Ligament fills from r − a unless you measured it." : ""}${S.dimMode === "ind" ? " Individual readings are averaged." : ""}</p>
     </section>`;
   }
 
@@ -634,6 +665,7 @@
   }
   function fmtOut(o, v) { return o.sci && fin(v) ? Number(v.toPrecision(3)).toExponential(2).replace("e+", "e") : fmt(v, o.dp); }
   function viewResults() {
+    if (S.run.test === "hwtt") return viewResultsHW();
     const run = S.run, sp = S.specs[run.test];
     const reps = run.replicates;
     const { inc, why } = included();
@@ -752,7 +784,7 @@
   /* ------------------------------------------------------------ batches and comparison */
   // Everything that belongs to one batch. Test choice, settings and project carry over to the next batch.
   const BATCH_KEYS = ["no", "domain", "test", "temp", "tempUnit", "settings", "dimMode", "files", "active", "confirmed", "checks", "previewFile",
-    "dims", "labels", "batch", "run", "manual", "reasons", "outlier", "curveSel", "exp", "seen", "exported", "example", "cond", "typed"];
+    "dims", "labels", "batch", "run", "manual", "reasons", "outlier", "curveSel", "exp", "seen", "exported", "example", "cond", "typed", "wheels", "hw", "showTemp", "profSel"];
   function snapBatch() { const o = {}; BATCH_KEYS.forEach((k) => (o[k] = S[k])); return o; }
   function loadBatch(o) { BATCH_KEYS.forEach((k) => (S[k] = o[k])); S.preview = null; S.fileErrors = []; }
   const batchName = (b) => String(b.batch.mix || "").trim() || `Batch ${b.no}`;
@@ -761,7 +793,7 @@
     const prev = snapBatch();
     S.batches.push(prev);
     S.no = S.nextNo++;
-    S.files = []; S.active = null; S.confirmed = {}; S.checks = {}; S.previewFile = null; S.dims = {}; S.labels = {}; S.cond = {}; S.typed = [];
+    S.files = []; S.active = null; S.confirmed = {}; S.checks = {}; S.previewFile = null; S.dims = {}; S.labels = {}; S.cond = {}; S.typed = []; S.wheels = []; S.hw = {}; S.profSel = null;
     S.run = null; S.manual = {}; S.reasons = {}; S.outlier = false; S.curveSel = "all"; S.preview = null; S.fileErrors = []; S.exported = false; S.example = null;
     S.settings = { ...S.settings }; S.exp = { ...S.exp };
     S.batch = { ...S.batch, mix: "", vma: "", nmas: "", binder: "", pg: "" };
@@ -872,6 +904,262 @@
     return `<svg class="plot" viewBox="0 0 ${W} ${H}" role="img" aria-label="Mean by batch">${g}</svg>`;
   }
 
+  /* ------------------------------------------------------------ HWTT views */
+  const wheelName = (w) => label({ id: w.curve, wheel: w.wheel, name: (fileById(w.curve) || {}).name || "" });
+  const fileKind = (f) => (f.kind === "st_txt" ? "result file" : f.kind === "st_log" ? "profile log" : "table");
+  function wheelsList() {
+    const rows = S.wheels.map((w) => {
+      const c = S.hw[w.curve], cf = fileById(w.curve), lf = w.log && w.log !== w.curve ? fileById(w.log) : null;
+      const st = !c ? '<span class="busy"></span>' : c.error ? '<span class="chip bad">Not read</span>' : '<span class="chip ok">✓ Read</span>';
+      const info = c && !c.error ? `to ${fmt(c.passes_end, 0).replace(/\B(?=(\d{3})+(?!\d))/g, ",")} passes${c.setup && c.setup.temp != null ? ` · set ${c.setup.temp.toFixed(1)} °C` : ""}${c.setup && c.setup.speed ? ` · ${c.setup.speed} passes/min` : ""}` : "";
+      const chip = (f) => f ? `<span class="fchip">${esc(f.name)} <small>${fileKind(f)}${f.rows ? " · " + f.rows.toLocaleString() + " rows" : ""}${f.points ? " · " + f.points + " points" : ""}</small>${rmBtn(f)}</span>` : "";
+      return `<div class="group"><div class="row"><strong>${esc(wheelName(w))}</strong>${st}${w.log ? '<span class="chip navy">Profile</span>' : ""}<span class="spacer"></span><span class="small muted">${info}</span></div>
+        <div class="filelist">${chip(cf)}${lf ? chip(lf) : ""}</div>${c && c.error ? `<p class="small bad">${esc(c.error)}</p>` : ""}</div>`;
+    }).join("");
+    return `<h3>Wheels</h3><div class="groups">${rows || '<p class="small muted"><span class="busy"></span> Reading…</p>'}</div>
+      <div class="row small filesfoot"><span class="muted">${S.files.length} file${S.files.length === 1 ? "" : "s"} added. A profile log joins the wheel whose rut it matches.</span><span class="spacer"></span><button class="linkbtn rmall" data-act="rmall">Remove all files</button></div>`;
+  }
+  function hwNeedsCard() {
+    return `<section class="card"><h3>What the tool needs for HWTT</h3>
+      <p class="small"><strong>Needs:</strong> rut depth against passes for each wheel.</p>
+      <p class="small muted"><strong>Read directly:</strong> InstroTek SmarTracker result file (.txt) and profile log (.log).</p>
+      <p class="small muted"><strong>Any other machine:</strong> a CSV, TXT or XLSX with a pass column and a rut depth column. Water temperature is optional.</p>
+      <p class="small muted">The profile log adds the depth at each point along the wheel path. It is optional.</p>
+      <p class="small muted">Rut depth recorded as negative is flipped. Inches are converted to mm.</p></section>`;
+  }
+  const nfmt = (v, dp = 0) => (fin(v) ? v.toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp }) : "–");
+  function tempCell(tc) {
+    if (!tc || tc.ok == null) return `<span class="muted">${esc((tc && tc.text) || "–")}</span>`;
+    const rng = `${tc.min.toFixed(1)} to ${tc.max.toFixed(1)} °C`;
+    return tc.ok ? `<span class="muted">${rng}</span>` : `<span class="muted">${rng}</span> <span class="warn small" title="Outside ${tc.set} ± ${tc.tol} °C for about ${nfmt(tc.passes_out)} passes">!</span>`;
+  }
+  function hwChecksCard() {
+    const rows = specimens().map((w) => {
+      const c = S.hw[w.id];
+      if (!c) return `<tr><td>${esc(label(w))}</td><td colspan="4"><span class="busy"></span></td></tr>`;
+      if (c.error) return `<tr><td>${esc(label(w))}</td><td colspan="4" class="bad">${esc(c.error)}</td></tr>`;
+      return `<tr><td><strong>${esc(label(w))}</strong></td><td class="n">${nfmt(c.passes_end)}</td><td class="n">${fmt(c.rut_end, 2)}</td><td>${tempCell(c.temp)}</td><td class="small">${esc(c.end.text)}</td></tr>`;
+    }).join("");
+    const series = specimens().map((w, k) => (S.hw[w.id] && S.hw[w.id].plot ? { pts: S.hw[w.id].plot, color: COLORS[k % 6], name: label(w) } : null)).filter(Boolean);
+    return `<section class="card"><h3>${mark(specimens().every((w) => S.hw[w.id] && !S.hw[w.id].error) ? "done" : "attn")}Loading checks</h3>
+      <div class="grid2"><div class="tblwrap"><table class="tbl"><thead><tr><th>Wheel</th><th class="n">Passes</th><th class="n">Rut mm</th><th>Water</th><th>End of test</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div>${series.length ? rutSVG({ series }, { h: 300 }) + `<div class="legend">${series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("")}</div>` : ""}</div></div>
+      <p class="small muted">Water is checked against the set point in the result file ± 1 °C. Checks warn only. They never block a run.</p></section>`;
+  }
+  function hwFitPlot(pl) {
+    const series = [{ pts: pl.series[0].pts, color: "#9A968C", dots: true, name: "Recorded" }];
+    const fit = pl.series.find((x) => x.cls === "fit");
+    if (fit) series.push({ pts: fit.pts, color: "#FF5F05", w: 2.4, name: "Francken fit" });
+    const sip = (pl.points || [])[0];
+    const xmax = pl.series[0].pts.length ? pl.series[0].pts[pl.series[0].pts.length - 1][0] : 20000;
+    const lines = (pl.lines || []).map((l, i) => ({ a: l.a, b: l.b, x0: i === 0 ? 0 : Math.max(0, (sip ? sip.x : xmax) * 0.7), x1: i === 0 ? Math.min(xmax, (sip ? sip.x : xmax) * 1.15) : xmax }));
+    return { series, lines, points: sip ? [{ x: sip.x, y: sip.y, name: `SIP ${nfmt(sip.x)}` }] : [], limit: pl.limit, temp: pl.temp };
+  }
+  function hwLegend(p) {
+    const it = p.series.map((s) => `<span><i style="background:${s.color}${s.dots ? ";height:6px;width:6px;border-radius:50%" : ""}"></i>${esc(s.name)}</span>`);
+    if (p.lines && p.lines.length) it.push(`<span><i style="background:repeating-linear-gradient(90deg,#13294B 0 5px,transparent 5px 8px)"></i>Creep and stripping tangents</span>`);
+    return `<div class="legend">${it.join("")}</div>`;
+  }
+  function viewProcessHW() {
+    const sp = spec(), st = S.settings;
+    const fileT = (Object.values(S.hw).find((c) => c && c.setup && c.setup.temp != null) || {}).setup;
+    const dev = [];
+    if (+st.rut_limit !== 12.5) dev.push("rut limit");
+    if (st.temp_set !== "" && st.temp_set != null) dev.push("water set point typed in");
+    const settings = `<section class="card"><h3>${mark(dev.length ? "attn" : "done")}Settings</h3>
+      <div class="stack" style="gap:6px"><span class="label">Rut depth</span><span class="small">As recorded: the mean of the middle five points (−46 to +46 mm about the centre), as T 324-23 asks.</span></div>
+      <div class="row"><label class="f">Rut limit (mm)<input type="text" inputmode="decimal" class="num" data-set="rut_limit" value="${esc(st.rut_limit)}"></label>
+        <label class="f">Water set point (°C)<input type="text" inputmode="decimal" class="num" data-set="temp_set" value="${esc(st.temp_set == null ? "" : st.temp_set)}" placeholder="${fileT ? fileT.temp.toFixed(1) : "from file"}"></label></div>
+      <span class="small muted">Passes to the limit are read from the record. Leave the set point empty to use the one in the result file. The tool checks the water at ± 1 °C.</span>
+      <div class="stack" style="gap:6px"><span class="label">SIP</span><span class="small">The meeting point of the creep and stripping tangents of a Francken fit (NCAT, NRRA 2025). T 324-23 defines SIP only graphically.</span></div>
+      ${dev.length ? `<div class="notice">Changed: ${dev.join(", ")}. This is noted in the report.</div>` : ""}
+      <button class="linkbtn" data-act="resetset">Reset to defaults</button></section>`;
+    const pv = S.preview, list = specimens();
+    const pf = list.find((f) => f.id === S.previewFile) || list[0];
+    S.previewFile = pf ? pf.id : null;
+    let pvHtml = '<p class="muted small"><span class="busy"></span> Fitting…</p>';
+    if (pv && pv.error) pvHtml = `<div class="notice err">${esc(pv.error)}</div>`;
+    else if (pv && pf && !S.previewBusy && pv.plot) {
+      const o = pv.outputs, p = hwFitPlot(pv.plot);
+      p.temp = null;  // the water trace is on the Results step, behind a switch
+      const chips = [`<span class="chip navy">Rut at 5,000 passes ${fmt(o.RD5k, 2)} mm</span>`,
+        fin(o.SIP) ? `<span class="chip navy">SIP ${nfmt(o.SIP)}</span>` : '<span class="chip">No SIP: no inflection in the test</span>'];
+      if (fin(o.fr_r2)) chips.push(`<span class="chip">Francken R² ${fmt(o.fr_r2, 4)}</span>`);
+      pvHtml = rutSVG(p, { h: 320 }) + hwLegend(p) + `<div class="row">${chips.join("")}</div>` +
+        (pv.warnings.length ? `<ul class="small warn" style="margin:0;padding-left:18px">${pv.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : "") +
+        (pv.notes.length ? `<p class="small muted">${pv.notes.map(esc).join(" ")}</p>` : "");
+    }
+    const preview = `<section class="card"><div class="row"><h3>${mark(pv && pv.outputs ? "done" : "todo")}Fit preview</h3><span class="spacer"></span>
+      <div class="tabs">${list.map((f) => `<button data-act="pv" data-id="${f.id}" aria-pressed="${f.id === S.previewFile}">${esc(label(f))}</button>`).join("")}</div></div>${pvHtml}</section>`;
+    const b = S.batch;
+    const batch = `<section class="card"><h3>Batch details (optional)</h3><p class="small muted">For the record and the report. Not used in calculations.</p>
+      <div class="fgrid4">${bf("project", "Project ID")}${bf("mix", "Mix ID")}<label class="f">Test date<input type="date" data-batch="date" value="${esc(b.date)}"></label>
+        <label class="f">Test temperature (°${S.tempUnit})<input type="text" inputmode="decimal" id="temp2" value="${esc(S.temp)}"></label>
+        ${bf("vma", "Design VMA (%)")}${bf("nmas", "NMAS (mm)")}${bf("binder", "Binder content (%)")}${bf("pg", "Binder PG", "e.g. 64-22")}</div></section>`;
+    const runCard = `<section class="card navy"><ul class="small checklist">
+        <li class="${list.length >= sp.min_reps ? "ok" : "warn"}">${list.length >= sp.min_reps ? "✓" : "!"} ${list.length} wheel${list.length === 1 ? "" : "s"}${list.length < sp.min_reps ? ". T 324 tests two wheels." : ""}</li>
+        <li class="${dev.length ? "warn" : "ok"}">${dev.length ? "! Settings changed" : "✓ Settings follow T 324-23"}</li></ul>
+      <button class="btn primary run" data-act="run" ${!S.busy && list.length ? "" : "disabled"}>${S.busy ? '<span class="busy"></span> Running' : `Run analysis · ${list.length} wheel${list.length === 1 ? "" : "s"}`}</button></section>`;
+    return `<section class="stack"><h1>Process</h1><p class="lead">Check the settings and the fit, add specimen details if you have them, then run.</p></section>
+      <div class="grid-side narrow">${preview}${settings}</div>
+      ${batch}${dimsCard()}${runCard}
+      <div class="foot"><button class="btn" data-go="2">Back</button></div>`;
+  }
+  function viewResultsHW() {
+    const run = S.run, sp = S.specs.hwtt, reps = run.replicates, st = run.settings;
+    const { inc, why } = included();
+    const nInc = inc.filter(Boolean).length;
+    const ok = reps.filter((r) => !r.error);
+    const short = (l) => String(l).split("·").pop().trim();  // "Mix A · Left" reads as "Left" in the tiles
+    const per = (k, dp) => ok.map((r) => `${esc(short(r.label))} ${fin(r.outputs[k]) ? nfmt(r.outputs[k], dp) : "–"}`).join(" · ");
+    const tile = (o, k) => {
+      const s = stats(reps.map((r, i) => (inc[i] && r.outputs ? r.outputs[o.key] : null)));
+      let v = s.n ? nfmt(s.mean, o.dp) : "–", u = o.unit;
+      if (!s.n && o.key === "N_limit") { v = "Not reached"; u = ""; }
+      if (!s.n && o.key === "SIP") { v = "None"; u = ""; }
+      const sub = o.key === "N_limit" && !s.n ? `No wheel reached ${st.rut_limit} mm` : o.key === "SIP" && !s.n ? "No inflection in the test" : per(o.key, o.dp);
+      return `<div class="tile${k === 0 ? " lead1" : ""}"><span class="label">${o.key === "N_limit" ? `Passes to ${st.rut_limit} mm` : o.label}</span>
+        <span class="v">${v}${u ? `<span class="u">${u.replace("1,000 passes", "1,000")}</span>` : ""}</span><span class="s">${sub}${s.n && s.n < nInc ? ` · mean of ${s.n}` : ""}</span></div>`;
+    };
+    const tiles = sp.outputs.filter((o) => o.main).map(tile).join("");
+    const sel = S.curveSel === "all" || !reps.find((r) => r.id === S.curveSel && !r.error) ? "all" : S.curveSel;
+    let curve;
+    if (sel === "all") {
+      const series = ok.map((r, k) => ({ pts: r.plot.series[0].pts, color: inc[reps.indexOf(r)] ? COLORS[k % 6] : "#9A968C", name: r.label + (inc[reps.indexOf(r)] ? "" : " (excluded)") }));
+      const p = { series, limit: st.rut_limit, temp: S.showTemp && ok[0] ? ok[0].plot.temp : null };
+      curve = rutSVG(p, { h: 330 }) + hwLegend(p);
+    } else {
+      const r = reps.find((x) => x.id === sel), p = hwFitPlot(r.plot);
+      if (!S.showTemp) p.temp = null;
+      curve = rutSVG(p, { h: 330 }) + hwLegend(p);
+    }
+    const hasT = ok.some((r) => r.plot.temp);
+    const rc = run.extra && run.extra.replicates;
+    const lr = rc && rc.length ? `<h3>Left vs. right</h3><div class="tblwrap"><table class="tbl"><thead><tr><th>Passes</th>${rc.map((x) => `<th class="n">${x.N / 1000}k</th>`).join("")}</tr></thead><tbody>
+        ${ok.slice(0, 2).map((r) => `<tr><td>${esc(r.label)}</td>${rc.map((x) => `<td class="n">${fmt(r.outputs["RD" + x.N / 1000 + "k"], 2)}</td>`).join("")}</tr>`).join("")}
+        <tr><td>Difference</td>${rc.map((x) => `<td class="n">${x.diff.toFixed(2)} <span class="${x.ok ? "ok" : "bad"}">${x.ok ? "✓" : "✗"}</span></td>`).join("")}</tr>
+        <tr><td class="muted">Allowed</td>${rc.map((x) => `<td class="n muted">${x.allow}</td>`).join("")}</tr></tbody></table></div>
+        <p class="small muted">Allowed difference between two wheels of one run (NCAT 2020).</p>` : `<p class="small muted">${ok.length === 2 ? "The wheels have no checkpoint in common." : "Add two wheels to compare them."}</p>`;
+    const mach = (r) => { const m = r.machine || {}; const a = [fin(m.sip) ? `SIP ${nfmt(m.sip)}` : null, fin(m.sd) ? `spread SD ${fmt(m.sd, 2)} mm` : null].filter(Boolean); return a.length ? `<br><span class="muted">Reported by the machine: ${a.join(", ")}.</span>` : ""; };
+    const ends = ok.map((r) => `<li><strong>${esc(r.label)}:</strong> ${esc(r.checks.end.text)}${fin(r.outputs.N_end) ? `, at ${nfmt(r.outputs.N_end)} passes` : ""}.${mach(r)}</li>`).join("");
+    // profile
+    const prof = ok.filter((r) => r.profile);
+    const ps = prof.find((r) => r.id === S.profSel) || prof[0];
+    const profCard = ps ? `<section class="card"><div class="row"><h3>Rut along the wheel path</h3><span class="chip navy">Profile log</span><span class="spacer"></span>
+        <div class="tabs">${prof.map((r) => `<button data-act="prof" data-id="${r.id}" aria-pressed="${r.id === ps.id}">${esc(r.label)}</button>`).join("")}</div></div>
+        <div class="grid2"><div>${profileSVG(ps.profile)}</div><div class="stack small">
+          <p>Deepest point at the end: <strong>${fmt(ps.outputs.P_deep, 2)} mm at ${nfmt(ps.outputs.P_deep_at)} mm</strong>.</p>
+          <p>Mean of the middle five at the end: ${fmt(ps.outputs.RD_end, 2)} mm.</p>
+          <p class="muted">The rut in the main results is the mean of the middle five points, as T 324-23 asks.</p></div></div></section>` : "";
+    // other parameters, per wheel
+    const others = sp.outputs.filter((o) => o.other && (!/^P_/.test(o.key) || prof.length) && ok.some((r) => fin(r.outputs[o.key]) || !/^m_/.test(o.key)));
+    const more = sp.outputs.filter((o) => !o.main && !o.other);
+    const ptab = (os) => `<div class="tblwrap"><table class="tbl"><thead><tr><th>Parameter</th>${ok.map((r) => `<th class="n">${esc(r.label)}</th>`).join("")}<th>Unit</th></tr></thead><tbody>
+      ${os.map((o) => `<tr><td>${o.label}</td>${ok.map((r) => `<td class="n">${fin(r.outputs[o.key]) ? nfmt(r.outputs[o.key], o.dp) : "–"}</td>`).join("")}<td class="small muted">${o.unit}</td></tr>`).join("")}</tbody></table></div>`;
+    const rows = reps.map((r, i) => {
+      if (r.error) return `<tr class="off"><td><input type="checkbox" disabled></td><td>${esc(r.label)}</td><td colspan="6" class="bad">${esc(r.error)}</td></tr>`;
+      const tc = r.checks.temp, o = r.outputs;
+      const ck = [tc && tc.ok != null ? `<span class="${tc.ok ? "ok" : "warn"}">${tc.ok ? "✓" : "!"} Water</span>` : "", r.checks.end && ["temp", "sd", "other", "early"].includes(r.checks.end.key) ? '<span class="warn">! End</span>' : ""].filter(Boolean).join(" ");
+      return `<tr class="${inc[i] ? "" : "off"}"><td><input type="checkbox" data-act="inc" data-id="${r.id}" ${S.manual[r.id] === false ? "" : "checked"} aria-label="Include ${esc(r.label)}"></td>
+        <td style="white-space:nowrap"><strong>${esc(r.label)}</strong><div class="small muted">${esc(r.file)}${r.log ? " + log" : ""}</div></td>
+        <td class="n">${fmt(o.RD5k, 2)}</td><td class="n">${nfmt(o.N_end)}</td><td class="n">${fmt(o.RD_end, 2)}</td><td class="n">${fin(o.SIP) ? nfmt(o.SIP) : "–"}</td>
+        <td class="small">${ck}</td><td class="small">${inc[i] ? "Included" : `<span class="warn">Excluded · ${esc(why[i])}</span>`}</td></tr>`;
+    }).join("");
+    const warnList = reps.filter((r) => (r.warnings && r.warnings.length) || (r.notes && r.notes.length)).map((r) => `<li><strong>${esc(r.label)}:</strong> ${r.warnings.concat(r.notes).map(esc).join(" ")}</li>`).join("");
+    const base = [S.batch.project || "Project", "HWTT", S.batch.mix || "Mix"].map((s) => String(s).trim().split(/\s+/).map((w) => w[0].toUpperCase() + w.slice(1)).join("").replace(/[^A-Za-z0-9._-]+/g, "-")).join("_");
+    return `<section class="stack"><h1>Results</h1>
+      <p class="lead">${S.batches.length ? `Batch ${S.no} · ` : ""}HWTT · AASHTO T 324-23 · ${esc(S.temp)} °${S.tempUnit}${S.batch.project ? " · " + esc(S.batch.project) : ""}${S.batch.mix ? " · " + esc(S.batch.mix) : ""}</p>
+      <div class="row"><span class="chip navy">Rut: middle five points (T 324-23)</span><span class="chip">Rut limit ${st.rut_limit} mm</span><span class="chip">SIP: Francken tangents (NCAT)</span></div>
+      <p class="small muted">${reps.length} wheel${reps.length === 1 ? "" : "s"} · ${reps.length - nInc} excluded</p></section>
+      <section class="tiles">${tiles}</section>
+      ${nInc < sp.min_reps ? `<div class="notice">Only ${nInc} wheel is included. T 324 tests two.</div>` : ""}
+      <div class="grid-side narrow">
+        <section class="card"><div class="row"><h3>Rut depth vs. passes</h3><span class="spacer"></span>
+          <div class="tabs"><button data-act="curve" data-id="all" aria-pressed="${sel === "all"}">All</button>${ok.map((r) => `<button data-act="curve" data-id="${r.id}" aria-pressed="${sel === r.id}">${esc(r.label)}</button>`).join("")}</div></div>
+          ${curve}
+          ${hasT ? `<label class="toggle"><input type="checkbox" data-act="showtemp" ${S.showTemp ? "checked" : ""}><span>Show water temperature</span></label>` : ""}</section>
+        <section class="card">${lr}<h3>End of test</h3><ul class="small" style="margin:0;padding-left:18px">${ends}</ul></section>
+      </div>
+      ${profCard}
+      <section class="card"><details class="more"><summary>More outputs</summary>${ptab(more)}</details>
+        <details class="more"><summary>Other parameters (not in T 324-23)</summary>
+          <p class="small muted" style="margin:8px 0">Fitted or derived values proposed in the literature. They help explain the curve. They are not measured values and not part of the standard result.</p>
+          ${ptab(others)}
+          <p class="small muted">A dash means the method finds no stripping inside the test, or a value is not available. Papers are on the <a href="references.html#hwtt">References page</a>.</p></details></section>
+      <section class="card"><h3>${mark(stepState(4))}Replicates</h3>
+        <div class="tblwrap"><table class="tbl"><thead><tr><th>Include</th><th>Wheel</th><th class="n">Rut 5k mm</th><th class="n">Passes</th><th class="n">Rut end mm</th><th class="n">SIP</th><th>Checks</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="small muted">Untick a wheel to exclude it. The reason goes into the report. Warnings never remove a wheel on their own.</p>
+        ${warnList ? `<div class="notice"><strong>Warnings and notes</strong><ul>${warnList}</ul></div>` : ""}</section>
+      ${compareCard()}
+      <section class="card"><h3>Export</h3>
+        <ul class="small" style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px">
+          <li><strong>${S.exp.format === "csv" ? "CSV" : "XLSX"} × ${reps.length}</strong>, one per wheel. ${S.exp.format === "csv" ? "Passes, rut, water and the Francken fit." : "Summary sheet (inputs, settings, results, other parameters) with a chart · Data sheet · Profile sheet when a log was added."}</li>
+          <li><strong>XLSX</strong> <span class="mono">${esc(base)}_batch-summary.xlsx</span>. All wheels in one table, stats and the left vs. right check.</li>
+          <li><strong>PDF</strong> <span class="mono">${esc(base)}_summary.pdf</span>. Summary, one page per wheel, then methods and references.</li>
+          <li><strong>JSON</strong> <span class="mono">${esc(base)}_settings.json</span>. Files, settings, dimensions and exclusions.</li></ul>
+        <div class="row"><div class="seg" role="group"><button data-act="efmt" data-v="xlsx" aria-pressed="${S.exp.format === "xlsx"}">Excel with charts</button><button data-act="efmt" data-v="csv" aria-pressed="${S.exp.format === "csv"}">CSV, data only</button></div>
+          <label class="toggle"><input type="checkbox" data-act="eexcl" ${S.exp.include_excluded ? "checked" : ""}><span>Include excluded wheels</span></label><span class="spacer"></span>
+          <button class="btn primary" data-act="export" ${S.busy ? "disabled" : ""}>Download ${esc(base)}.zip</button></div>
+        <p class="small muted">The first export loads the Excel and PDF libraries. It can take a few seconds.</p></section>
+      <div class="foot"><button class="btn" data-go="3">Back to processing</button><span class="spacer"></span><button class="btn navy" data-act="newbatch">Process another batch</button></div>`;
+  }
+  // Rut depth vs. passes, rut growing downward as the machine plots it. Optional water temperature strip below.
+  function rutSVG(p, opt = {}) {
+    const W = 640, H = opt.h || 300, L = 52, R = 14, T = 12, B = 40;
+    let xmax = 0, ymax = 0;
+    (p.series || []).forEach((s) => s.pts.forEach(([x, y]) => { if (fin(x) && x > xmax) xmax = x; if (fin(y) && y > ymax) ymax = y; }));
+    if (fin(p.limit)) ymax = Math.max(ymax, p.limit);
+    const xt = niceTicks(Math.max(xmax, 1000)), yt = niceTicks(ymax * 1.05);
+    const X1 = xt[xt.length - 1], Y1 = yt[yt.length - 1];
+    const sx = (x) => L + (x / X1) * (W - L - R), sy = (y) => T + (Math.max(0, Math.min(Y1, y)) / Y1) * (H - T - B);
+    let g = "";
+    xt.forEach((v) => (g += `<line class="grid" x1="${sx(v)}" x2="${sx(v)}" y1="${T}" y2="${H - B}"/><text x="${sx(v)}" y="${H - B + 16}" text-anchor="middle">${nfmt(v)}</text>`));
+    yt.forEach((v) => (g += `<line class="grid" x1="${L}" x2="${W - R}" y1="${sy(v)}" y2="${sy(v)}"/><text x="${L - 6}" y="${sy(v) + 4}" text-anchor="end">${+v.toFixed(2)}</text>`));
+    if (fin(p.limit)) g += `<line x1="${L}" x2="${W - R}" y1="${sy(p.limit)}" y2="${sy(p.limit)}" stroke="#B03A2E" stroke-width="1" stroke-dasharray="3 3"/><text x="${W - R - 4}" y="${sy(p.limit) - 4}" text-anchor="end" style="fill:#B03A2E">${p.limit} mm limit</text>`;
+    g += `<line class="ax" x1="${L}" x2="${W - R}" y1="${T}" y2="${T}"/><line class="ax" x1="${L}" x2="${L}" y1="${T}" y2="${H - B}"/>`;
+    g += `<text x="${(L + W - R) / 2}" y="${H - 6}" text-anchor="middle">Passes</text><text transform="translate(14 ${(T + H - B) / 2}) rotate(-90)" text-anchor="middle">Rut depth (mm)</text>`;
+    (p.series || []).forEach((s) => {
+      const pts = s.pts.filter(([x, y]) => fin(x) && fin(y));
+      if (s.dots) g += `<path d="${pts.map(([x, y]) => `M${sx(x).toFixed(1)} ${sy(y).toFixed(1)}h0.01`).join("")}" stroke="${s.color}" stroke-width="3" stroke-linecap="round" fill="none"/>`;
+      else g += `<path d="${pts.map(([x, y], i) => `${i ? "L" : "M"}${sx(x).toFixed(1)} ${sy(y).toFixed(1)}`).join("")}" stroke="${s.color}" stroke-width="${s.w || 2.2}" fill="none"/>`;
+    });
+    (p.lines || []).forEach((l) => { g += `<path d="M${sx(l.x0).toFixed(1)} ${sy(l.a * l.x0 + l.b).toFixed(1)}L${sx(l.x1).toFixed(1)} ${sy(l.a * l.x1 + l.b).toFixed(1)}" stroke="#13294B" stroke-width="1.5" stroke-dasharray="6 4" fill="none"/>`; });
+    (p.points || []).forEach((q) => { g += `<circle cx="${sx(q.x)}" cy="${sy(q.y)}" r="4.5" fill="#FFF" stroke="#13294B" stroke-width="2"/><text x="${sx(q.x) - 8}" y="${sy(q.y) - 10}" text-anchor="end" style="fill:#13294B;font-weight:600">${esc(q.name)}</text>`; });
+    let svg = `<svg class="plot" viewBox="0 0 ${W} ${H}" role="img" aria-label="Rut depth vs. passes">${g}</svg>`;
+    if (p.temp && p.temp.length) {
+      const h = 90, tb = 22, ys = p.temp.map((q) => q[1]).filter(fin);
+      const lo = Math.floor(Math.min(...ys) - 0.5), hi = Math.ceil(Math.max(...ys) + 0.5);
+      const ty = (v) => 8 + ((hi - v) / Math.max(hi - lo, 1)) * (h - 8 - tb);
+      let t = `<text transform="translate(14 ${(h - tb) / 2 + 4}) rotate(-90)" text-anchor="middle">Water °C</text>`;
+      [lo, hi].forEach((v) => (t += `<text x="${L - 6}" y="${ty(v) + 4}" text-anchor="end">${v}</text>`));
+      t += `<path d="${p.temp.filter(([x, y]) => fin(x) && fin(y)).map(([x, y], i) => `${i ? "L" : "M"}${sx(x).toFixed(1)} ${ty(y).toFixed(1)}`).join("")}" stroke="#13294B" stroke-width="1.2" fill="none"/>`;
+      t += `<line class="ax" x1="${L}" x2="${L}" y1="8" y2="${h - tb}"/>`;
+      svg += `<svg class="plot" viewBox="0 0 ${W} ${h}" role="img" aria-label="Water temperature vs. passes">${t}</svg>`;
+    }
+    return svg;
+  }
+  function profileSVG(pf) {
+    const W = 640, H = 260, L = 52, R = 14, T = 12, B = 40;
+    const pos = pf.pos, P1 = Math.max(...pos), P0 = Math.min(...pos);
+    let ymax = 0; pf.rows.forEach((r) => r.z.forEach((v) => { if (fin(v) && v > ymax) ymax = v; }));
+    const yt = niceTicks(ymax * 1.05), Y1 = yt[yt.length - 1];
+    const sx = (x) => L + ((x - P0) / (P1 - P0)) * (W - L - R), sy = (y) => T + (Math.max(0, y) / Y1) * (H - T - B);
+    const mid = pos.filter((_, i) => pf.mid[i]), step = pos.length > 1 ? (pos[1] - pos[0]) / 2 : 0;
+    let g = `<rect x="${sx(Math.min(...mid) - step)}" y="${T}" width="${sx(Math.max(...mid) + step) - sx(Math.min(...mid) - step)}" height="${H - T - B}" fill="#F0EEE8"/>`;
+    g += `<text x="${sx((Math.min(...mid) + Math.max(...mid)) / 2)}" y="${T + 12}" text-anchor="middle">middle five</text>`;
+    yt.forEach((v) => (g += `<line class="grid" x1="${L}" x2="${W - R}" y1="${sy(v)}" y2="${sy(v)}"/><text x="${L - 6}" y="${sy(v) + 4}" text-anchor="end">${+v.toFixed(2)}</text>`));
+    pos.forEach((v, i) => { if (i % 2 === 0) g += `<text x="${sx(v)}" y="${H - B + 16}" text-anchor="middle">${+v.toFixed(0)}</text>`; });
+    const shades = ["#C9C5BA", "#9A968C", "#6A6862", "#3A3A38", "#13294B", "#13294B"];
+    pf.rows.forEach((r, k) => {
+      g += `<path d="${r.z.map((v, i) => `${i ? "L" : "M"}${sx(pos[i]).toFixed(1)} ${sy(v).toFixed(1)}`).join("")}" stroke="${shades[Math.min(k, 5)]}" stroke-width="1.8" fill="none"/>`;
+      const j = r.z.indexOf(Math.max(...r.z));
+      g += `<circle cx="${sx(pos[j])}" cy="${sy(r.z[j])}" r="4" fill="none" stroke="#B03A2E" stroke-width="1.4"/>`;
+    });
+    g += `<line class="ax" x1="${L}" x2="${W - R}" y1="${T}" y2="${T}"/><text x="${(L + W - R) / 2}" y="${H - 6}" text-anchor="middle">Position along the wheel path (mm)</text><text transform="translate(14 ${(T + H - B) / 2}) rotate(-90)" text-anchor="middle">Rut depth (mm)</text>`;
+    const leg = pf.rows.map((r, k) => `<span><i style="background:${shades[Math.min(k, 5)]}"></i>${nfmt(r.N)}</span>`).join("");
+    return `<svg class="plot" viewBox="0 0 ${W} ${H}" role="img" aria-label="Rut profile along the wheel path">${g}</svg><div class="legend">${leg}<span>passes · red circle: deepest point</span></div>`;
+  }
+
   /* ------------------------------------------------------------ plots */
   const COLORS = ["#13294B", "#FF5F05", "#7A1F1F", "#1B6B3A", "#5B6F95", "#C84113"];
   function niceTicks(max, n = 5) {
@@ -962,13 +1250,15 @@
     S.busy = true; toast(`Reading ${arr.length} file${arr.length === 1 ? "" : "s"}…`);
     const payload = await Promise.all(arr.map(async (f) => ({ name: f.name, b64: await toB64(f) })));
     try {
-      const r = await API("parse", { files: payload }, { xlsx: arr.some((f) => /\.xls[xm]$/i.test(f.name)) });
+      const r = await API("parse", { files: payload, test: S.test }, { xlsx: arr.some((f) => /\.xls[xm]$/i.test(f.name)) });
       S.fileErrors = r.files.filter((f) => f.error);
       r.files.filter((f) => !f.error).forEach((f) => {
-        f.cols.forEach((c) => { if (c.role === "ignore") c.unit = c.unit || null; });
+        if (!f.cols && !isHW()) { S.fileErrors.push({ name: f.name, error: "This is a Hamburg wheel-tracking file. Pick HWTT in step 1 to process it." }); API("forget", { ids: [f.id] }).catch(() => {}); return; }
+        if (f.cols) f.cols.forEach((c) => { if (c.role === "ignore") c.unit = c.unit || null; });
         S.files.push(f);
       });
-      if (S.files.length) S.active = S.active || S.files[0].signature;
+      const tab = S.files.find((f) => f.signature);
+      if (tab) S.active = S.active || tab.signature;
       await runChecks();
     } catch (e) { toast(e.message, true); }
     S.busy = false; render();
@@ -983,13 +1273,14 @@
     if (!ids.length) return;
     flushForget();
     const snap = { files: S.files.slice(), checks: { ...S.checks }, dims: { ...S.dims }, labels: { ...S.labels }, confirmed: { ...S.confirmed }, cond: { ...S.cond },
-      run: S.run, step: S.step, active: S.active, previewFile: S.previewFile };
+      run: S.run, step: S.step, active: S.active, previewFile: S.previewFile, wheels: S.wheels.slice(), hw: { ...S.hw } };
     const gone = S.files.filter((f) => ids.includes(f.id));
     S.files = S.files.filter((f) => !ids.includes(f.id));
     ids.forEach((id) => { delete S.checks[id]; delete S.dims[id]; delete S.labels[id]; delete S.cond[id]; });
     const sigs = new Set(S.files.map((f) => f.signature));
     Object.keys(S.confirmed).forEach((g) => { if (!sigs.has(g)) delete S.confirmed[g]; });
-    if (!sigs.has(S.active)) S.active = S.files.length ? S.files[0].signature : null;
+    if (!sigs.has(S.active)) { const tab = S.files.find((f) => f.signature); S.active = tab ? tab.signature : null; }
+    if (isHW()) S.wheels = S.wheels.filter((w) => !ids.includes(w.curve) && !ids.includes(w.log));
     S.preview = null;
     S.run = null;  // results no longer match the files
     if (!specimens().length && S.step > 2) S.step = 2;
@@ -999,6 +1290,7 @@
       Object.assign(S, snap); S.preview = null; render(); if (S.step === 3) refreshPreview();
     } });
     render(); if (S.step === 3 && S.files.length) refreshPreview();
+    if (isHW() && S.files.length) hwRefresh().then(() => { if (!specimens().length && S.step > 2) S.step = 2; render(); });
   }
   function toB64(file) {
     return new Promise((res, rej) => {
@@ -1009,23 +1301,24 @@
     });
   }
   // Two sets per test, so a second batch can be compared with the first. SCB and IDT sets are synthetic (tools/make_examples.py).
-  const EXAMPLES = { tsr: [["Mix A", 6, "csv", 25, ["D1", "D2", "D3", "C1", "C2", "C3"]]], ifit: [["Mix A", 4], ["Mix B", 4]], idealct: [["Mix A", 4], ["Mix B", 4]], donut: [["Mix A", 4], ["Mix B", 4]], sltscb: [["Mix A", 4], ["Mix B", 4]], dct: [["Mix A", 3], ["Mix B", 4, "txt"]], scb: [["Mix A", 3, "csv", -24], ["Mix B", 3, "csv", -24]], idt: [["Mix A", 3, "csv", -24], ["Mix B", 3, "csv", -24]] };
+  const EXAMPLES = { hwtt: [["Mix A", 4, "", 64, ["L.txt", "L.log", "R.txt", "R.log"]], ["Mix B", 4, "", 64, ["L.txt", "L.log", "R.txt", "R.log"]]], tsr: [["Mix A", 6, "csv", 25, ["D1", "D2", "D3", "C1", "C2", "C3"]]], ifit: [["Mix A", 4], ["Mix B", 4]], idealct: [["Mix A", 4], ["Mix B", 4]], donut: [["Mix A", 4], ["Mix B", 4]], sltscb: [["Mix A", 4], ["Mix B", 4]], dct: [["Mix A", 3], ["Mix B", 4, "txt"]], scb: [["Mix A", 3, "csv", -24], ["Mix B", 3, "csv", -24]], idt: [["Mix A", 3, "csv", -24], ["Mix B", 3, "csv", -24]] };
   async function loadExamples() {
     const sets = EXAMPLES[S.test];
     const used = S.batches.filter((b) => b.example && b.example.test === S.test).length;
     const [mix, n, ext = "csv", tempC, ids] = sets[used % sets.length];
     const tag = mix.replace(/\s+/g, "");
     const sfx = ids || Array.from({ length: n }, (_, i) => `R${i + 1}`);  // TSR names: D dry, C conditioned
-    const names = sfx.map((x) => `${S.test}_${tag}_${x}.${ext}`);
+    const names = sfx.map((x) => (/\./.test(x) ? `${S.test}_${tag}_${x}` : `${S.test}_${tag}_${x}.${ext}`));
     try {
       const files = await Promise.all(names.map(async (n) => {
         const r = await fetch(`examples/${n}?v=${VER}`);
         if (!r.ok) throw new Error(`Could not load ${n}`);
         return new File([await r.blob()], n);
       }));
-      S.files = []; S.confirmed = {}; S.checks = {}; S.dims = {}; S.labels = {}; S.cond = {}; S.typed = [];
+      S.files = []; S.confirmed = {}; S.checks = {}; S.dims = {}; S.labels = {}; S.cond = {}; S.typed = []; S.wheels = []; S.hw = {};
       await addFiles(files);
-      S.files.forEach((f, i) => { S.labels[f.id] = `${mix} · ${sfx[i]}`; if (ids) S.cond[f.id] = sfx[i][0] === "C"; });
+      if (isHW()) S.wheels.forEach((w) => { S.labels[w.curve] = `${mix} · ${w.wheel === "right" ? "Right" : "Left"}`; });
+      else S.files.forEach((f, i) => { S.labels[f.id] = `${mix} · ${sfx[i]}`; if (ids && isTSR()) S.cond[f.id] = sfx[i][0] === "C"; });
       if (!S.batch.project) S.batch.project = "Example project";
       if (!S.batch.mix || /^Mix [A-Z]$/.test(S.batch.mix)) S.batch.mix = mix;
       if (tempC != null) S.temp = (S.tempUnit === "F" ? tempC * 9 / 5 + 32 : tempC).toFixed(1); // the published test temperature
@@ -1038,7 +1331,17 @@
     f.cols.forEach((c) => { if (c.role !== "ignore") { roles[c.role] = c.index; units[c.role] = c.unit; } });
     return { roles, units };
   }
+  // HWTT: group the files into wheels, then read each wheel's length, end of test and water temperature.
+  async function hwRefresh() {
+    try {
+      const g = await API("hwtt_group", { ids: S.files.map((f) => f.id) });
+      S.wheels = g.wheels;
+      const r = await API("hwtt_check", { settings: S.settings, files: specimens().map((w) => { const file = fileById(w.id); return { id: w.id, log: w.log, ...(file && file.cols ? mappingOf(file) : {}) }; }) });
+      S.hw = {}; r.files.forEach((c) => (S.hw[c.id] = c));
+    } catch (e) { S.hw = {}; toast(e.message, true); }
+  }
   async function runChecks(ids) {
+    if (isHW()) return hwRefresh();
     const fs = S.files.filter((f) => !ids || ids.includes(f.id));
     fs.forEach((f) => delete S.checks[f.id]);
     try {
@@ -1057,6 +1360,10 @@
     S.confirmed[sig] = false;
   }
   function filePayload(f) {
+    if (isHW()) {
+      const file = fileById(f.id), m = file && file.cols ? mappingOf(file) : {};
+      return { id: f.id, log: f.log || null, ...m, dims: dimsFor(f.id), label: label(f) };
+    }
     if (f.typed) return { id: f.id, typed: true, peak: String(f.peak).replace(",", "."), peak_unit: f.unit, dims: dimsFor(f.id), label: label(f) };
     return { id: f.id, ...mappingOf(f), dims: dimsFor(f.id), label: label(f) };
   }
@@ -1064,8 +1371,9 @@
   function refreshPreview(delay = 0) {
     clearTimeout(pvTimer);
     pvTimer = setTimeout(async () => {
-      if (S.step !== 3 || !S.files.length) return;
-      const f = S.files.find((x) => x.id === S.previewFile) || S.files[0];
+      const list = isHW() ? specimens() : S.files;
+      if (S.step !== 3 || !list.length) return;
+      const f = list.find((x) => x.id === S.previewFile) || list[0];
       S.previewFile = f.id; S.previewBusy = true;
       const token = (refreshPreview.t = (refreshPreview.t || 0) + 1);
       try {
@@ -1154,6 +1462,9 @@
     else if (a === "group") { S.active = t.dataset.sig; render(); }
     else if (a === "gconfirm") { S.active = t.dataset.sig; render(); const m = app.querySelector('[data-act="confirm"]'); if (m) m.closest(".card").scrollIntoView({ behavior: "smooth", block: "start" }); }
     else if (a === "rmfile") { e.stopPropagation(); removeFiles([t.dataset.id]); }
+    else if (a === "rmwheel") { const w = S.wheels.find((x) => x.curve === t.dataset.id); removeFiles([t.dataset.id, w && w.log].filter((x, i, arr) => x && arr.indexOf(x) === i)); }
+    else if (a === "showtemp") { S.showTemp = !S.showTemp; render(); }
+    else if (a === "prof") { S.profSel = t.dataset.id; render(); }
     else if (a === "rmall") removeFiles(S.files.map((f) => f.id));
     else if (a === "newbatch") newBatch();
     else if (a === "lastbatch") backToLast();
@@ -1214,9 +1525,10 @@
     else if (t.dataset.set) {
       const k = t.dataset.set;
       if (t.type === "checkbox") S.settings[k] = t.checked;
-      else { const v = parseFloat(t.value); if (isFinite(v) && v >= 0) S.settings[k] = v; else { toast("Enter a load in kN.", true); } }
+      else if (k === "temp_set" && t.value.trim() === "") S.settings.temp_set = "";
+      else { const v = parseFloat(t.value.replace(",", ".")); if (isFinite(v) && (v > 0 || (v >= 0 && !isHW()))) S.settings[k] = v; else { toast(isHW() ? "Enter a number." : "Enter a load in kN.", true); } }
       render(); refreshPreview();
-      if (["start_load", "end_load", "tare"].includes(k)) runChecks();
+      if (["start_load", "end_load", "tare", "temp_set"].includes(k)) runChecks().then(() => render());
     } else if (t.id === "fileinput") { await addFiles(t.files); t.value = ""; }
     else if (t.dataset.dim || t.dataset.av || t.dataset.lig || t.dataset.label || t.dataset.ext) { render(); refreshPreview(50); }
     else if (t.dataset.peak) { const g = app.querySelector(".guide"); if (g) g.outerHTML = guide(); }  // no full render, so a click on the unit buttons still lands
@@ -1261,7 +1573,7 @@
       t.classList.toggle("bad", t.value !== "" && !(isFinite(v) && v > 0));
       if (t.value !== "") r.ok = true;
       const run = app.querySelector('.run[data-act="run"]');
-      if (run && !S.busy) run.disabled = !S.files.every((f) => dimsReady(f.id));
+      if (run && !S.busy) run.disabled = !specimens().every((f) => dimsReady(f.id));
       renderSteps();
     }
   });

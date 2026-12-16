@@ -13,7 +13,7 @@ import core
 import methods
 import specs
 
-VERSION = "0.3"
+VERSION = "0.4"
 SHORT = specs.SHORT
 NAVY, ORANGE, GREY = "#13294B", "#FF5F05", "#9A968C"
 PAL = [NAVY, ORANGE, "#7A1F1F", "#1B6B3A", "#5B6F95", "#C84113"]
@@ -712,6 +712,9 @@ def _method_text(test, st):
 
 # ---------------------------------------------------------------- zip
 def build_zip(run, body):
+    if run["test"] == "hwtt":
+        import hwtt_report
+        return hwtt_report.build_zip(run, body)
     spec = specs.TESTS[run["test"]]
     reps = run["reps"]
     batch = body.get("batch") or {}

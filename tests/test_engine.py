@@ -296,3 +296,70 @@ def test_tsr_export():
     assert wb.sheetnames[0] == "TSR"
     s = json.loads(z.read(next(n for n in names if n.endswith(".json"))))
     assert [x["included"] for x in s["replicates"]] == [False] + [True] * 6
+
+
+# ---------------------------------------------------------------- HWTT
+def _hwtt_run(mix, settings=None, swap_names=False):
+    fs = sorted(glob.glob(os.path.join(ROOT, "examples", f"hwtt_{mix}_*")))
+    files = [{"name": (f"file{i}" + os.path.splitext(f)[1]) if swap_names else os.path.basename(f),
+              "b64": base64.b64encode(open(f, "rb").read()).decode()} for i, f in enumerate(fs)]
+    P = call("parse", {"test": "hwtt", "files": files})["files"]
+    G = call("hwtt_group", {"ids": [p["id"] for p in P]})["wheels"]
+    R = call("run", {"test": "hwtt", "settings": settings or {},
+                     "files": [{"id": w["curve"], "log": w["log"], "label": w["wheel"], "dims": {}} for w in G]})
+    return P, G, R
+
+
+def test_hwtt_reads_and_pairs_by_data():
+    P, G, R = _hwtt_run("MixA", swap_names=True)
+    assert sorted(p["kind"] for p in P) == ["st_log", "st_log", "st_txt", "st_txt"]
+    assert len(G) == 2 and all(w["log"] for w in G)
+    for w in G:  # each log sits with the result file of the same wheel
+        assert next(p for p in P if p["id"] == w["curve"])["wheel"] in ("left", "right")
+
+
+def test_hwtt_results_match_machine():
+    _, _, R = _hwtt_run("MixA")
+    for r in R["replicates"]:
+        o = r["outputs"]
+        assert abs(o["RD_end"] - o["m_rut"]) < 0.01  # the curve's last rut is the machine's rut
+        assert abs(o["P_mid5"] - o["RD_end"]) < 0.02  # middle five of the profile = recorded rut
+        assert o["N_end"] == 20000 and o["N_limit"] is None
+        assert r["checks"]["end"]["key"] == "temp" and r["checks"]["temp"]["ok"] is False
+    left = next(r for r in R["replicates"] if r["label"] == "left")["outputs"]
+    right = next(r for r in R["replicates"] if r["label"] == "right")["outputs"]
+    assert 15000 < left["SIP"] < 19000 and right["SIP"] is None
+    assert all(x["ok"] for x in R["extra"]["replicates"])
+
+
+def test_hwtt_early_stop_and_table_input():
+    _, _, R = _hwtt_run("MixB")
+    for r in R["replicates"]:
+        assert r["checks"]["end"]["key"] == "sd" and r["checks"]["end"]["inferred"]
+        assert r["outputs"]["N_end"] < 10000 and 4000 < r["outputs"]["SIP"] < 8000
+    # the same left wheel as a plain table, rut negative and in inches
+    t = open(os.path.join(ROOT, "examples", "hwtt_MixB_L.txt"), encoding="utf-8").read()
+    rows = t.split("[GRAPH]")[1].strip().splitlines()[1:]
+    csv = "Cycle,Impression (in),Water (C)\n" + "\n".join(f"{l.split()[0]},{-float(l.split()[1]) / 25.4:.6f},{l.split()[2]}" for l in rows if l.strip())
+    P = call("parse", {"test": "hwtt", "files": [{"name": "t.csv", "b64": base64.b64encode(csv.encode()).decode()}]})["files"]
+    roles = P[0]["roles"]
+    assert set(roles) == {"passes", "rut", "temp"}
+    R2 = call("run", {"test": "hwtt", "settings": {"temp_set": 64}, "files": [{"id": P[0]["id"], "roles": roles, "units": {"rut": "in"}, "dims": {}}]})
+    a = R2["replicates"][0]["outputs"]
+    b = next(r for r in R["replicates"] if r["label"] == "left")["outputs"]
+    assert abs(a["RD5k"] - b["RD5k"]) < 0.01 and abs(a["SIP"] - b["SIP"]) < 20
+
+
+def test_hwtt_other_parameters_are_the_agreed_five():
+    import specs
+    other = [o["key"] for o in specs.TESTS["hwtt"]["outputs"] if o.get("other")]
+    assert other == ["SN", "LCST", "CRD20k", "RRI", "P_deep", "P_deep_at"]
+    assert specs.TESTS["hwtt"]["dims"] == []
+
+
+def test_hwtt_export():
+    _, _, R = _hwtt_run("MixA")
+    E = call("export", {"run": R["run"], "batch": {"project": "P", "mix": "A"}, "options": {"format": "xlsx"}})
+    z = zipfile.ZipFile(io.BytesIO(base64.b64decode(E["b64"])))
+    names = z.namelist()
+    assert any(n.endswith("summary.pdf") for n in names) and sum(n.endswith(".xlsx") for n in names) == 3

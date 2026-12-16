@@ -2,6 +2,12 @@
 
 Major updates get a new version. Small fixes and tweaks between versions are not listed.
 
+## v0.4 (December 2026)
+
+- Tests: HWTT (AASHTO T 324-23) at high temperature. Reads the InstroTek SmarTracker result file and profile log directly, and any CSV, TXT or XLSX table with passes and rut depth. A profile log is matched to its wheel by its data. Each wheel is one replicate.
+- HWTT results: rut depth at 5,000 passes and at the end, passes to the rut limit, SIP with creep and stripping slopes (Francken tangents, NCAT method), the end of the test as the machine recorded it, a water temperature check and a left vs. right check.
+- HWTT other parameters, kept apart from the T 324-23 results, chosen for field correlation and physical meaning: RRI, CRD at 20,000 passes, SN, LC<sub>ST</sub>, and the deepest point of the rut profile.
+
 ## v0.3 (November 2026)
 
 - Tests: TSR, moisture damage, by AASHTO T 283-26 or ASTM D4867-26. Pick the standard and the conditioning for each batch (freeze-thaw then 60 °C, 60 °C only, or other). Tick Conditioned for each conditioned specimen. Peak loads can be typed in for specimens without a file.
