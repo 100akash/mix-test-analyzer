@@ -27,6 +27,13 @@ MID5 = (-46.0, 46.0)  # T 324-23: average the points from -46 to +46 mm about th
 def _text(data):
     if isinstance(data, str):
         return data
+    # SmarTracker can save as UTF-16 (Windows "Unicode"); try it before falling back to latin-1
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff") or data[:400].count(b"\x00") > 50:
+        for enc in ("utf-16", "utf-16-le"):
+            try:
+                return data.decode(enc).lstrip("\ufeff")
+            except UnicodeDecodeError:
+                continue
     for enc in ("utf-8-sig", "latin-1"):
         try:
             return data.decode(enc)

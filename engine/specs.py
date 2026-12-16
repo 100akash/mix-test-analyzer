@@ -486,7 +486,7 @@ SOON = {"high": [{"key": "apa", "name": "APA", "standard": "AASHTO T 340"}]}
 
 
 # Bumped with the page's cache version (index.html), so the page can tell when the browser mixed old and new files.
-BUILD = "41"
+BUILD = "42"
 
 
 def public():

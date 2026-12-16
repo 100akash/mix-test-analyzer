@@ -363,3 +363,11 @@ def test_hwtt_export():
     z = zipfile.ZipFile(io.BytesIO(base64.b64decode(E["b64"])))
     names = z.namelist()
     assert any(n.endswith("summary.pdf") for n in names) and sum(n.endswith(".xlsx") for n in names) == 3
+
+
+def test_hwtt_reads_utf16_files():
+    import hwtt
+    for f in glob.glob(os.path.join(ROOT, "examples", "hwtt_MixA_L.*")):
+        t = open(f, encoding="utf-8").read()
+        for enc in ("utf-16", "utf-8-sig"):
+            assert hwtt.sniff(hwtt._text(t.encode(enc))) in ("st_txt", "st_log")
