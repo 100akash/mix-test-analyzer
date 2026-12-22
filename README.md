@@ -33,13 +33,13 @@ N<sub>flex</sub> follows Yin et al. (2018). The two draft methods may change bef
 ## How it works
 
 1. **Test.** Pick the temperature domain (low, intermediate or high), record the test temperature, and pick the test.
-2. **Upload.** Add one file per replicate (CSV, TXT or XLSX). The tool finds time, load, LLD and CMOD columns and their units. It shows the first 10 rows as a table with a picker on each column, next to the curve. Confirm the columns once per file format. Units the file does not name are set automatically from the values and the loading rate. Time is optional for every test. Without it, the tool still processes the file but skips the loading-rate and sampling checks. If a frame records load or displacement as negative, the tool flips the sign and says so in the checks and the report. It checks the loading rate and sampling rate against the standard and plots each curve.
+2. **Upload.** Add one file per replicate (CSV, TXT or XLSX), for one mix or several. The tool sorts them into mixes by file name. Rename a mix, or drag files between mixes. The tool finds time, load, LLD and CMOD columns and their units. It shows the first 10 rows as a table with a picker on each column, next to the curve. Confirm the columns once per file format. Units the file does not name are set automatically from the values and the loading rate. Time is optional for every test. Without it, the tool still processes the file but skips the loading-rate and sampling checks. If a frame records load or displacement as negative, the tool flips the sign and says so in the checks and the report. It checks the loading rate and sampling rate against the standard and plots each curve.
 3. **Process.** Choose raw or fitted data, trims, seating energy and load tare. Look at the fit. Enter the specimen dimensions and the batch details. Then run.
    For HWTT, the files are grouped into wheels. A profile log joins the wheel whose rut it matches. Set the rut limit and, if needed, the water set point. Air voids are optional.
    For TSR, tick Conditioned for each moisture-conditioned specimen, pick the standard and the conditioning for the batch, and add optional air voids, saturation, swell and visual damage. Specimens with only a peak load can be typed in.
-4. **Results.** Mean, SD and COV of each output, with each replicate's values and checks. Remove one outlier or exclude replicates by hand. Export a zip with:
+4. **Results.** Mean, SD and COV of each output for each mix, with each replicate's values and checks. Remove one outlier or exclude replicates by hand. Export a zip with:
    - one Excel workbook per replicate (summary, processed data with a chart, fit details),
-   - a batch summary workbook,
+   - a summary workbook,
    - a PDF report (summary page, one page per replicate, methods and references),
    - a settings JSON.
 

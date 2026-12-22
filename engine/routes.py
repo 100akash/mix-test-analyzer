@@ -725,10 +725,13 @@ def _hwtt_run(body, st):
 
 def r_export(body):
     import report  # needs openpyxl and matplotlib, loaded on first export
-    run = RUNS.get(body.get("run"))
-    if run is None:
+    items = [(RUNS.get(m.get("run")), m) for m in body.get("mixes") or [body]]
+    if any(r is None for r, _ in items):
         raise ValueError("Run the analysis again before exporting.")
-    data, name = report.build_zip(run, body)
+    if len(items) > 1:
+        data, name = report.build_mixes_zip(items, body.get("options"))
+    else:
+        data, name = report.build_zip(items[0][0], {**items[0][1], "options": body.get("options")})
     return {"name": name, "b64": base64.b64encode(data).decode("ascii")}
 
 

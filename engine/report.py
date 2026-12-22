@@ -829,7 +829,7 @@ def build_zip(run, body):
                 z.writestr(f"{base}_{lab}.csv", _replicate_csv(rep))
             else:
                 z.writestr(f"{base}_{lab}.xlsx", _replicate_xlsx(run, rep, batch, m, why))
-        z.writestr(f"{base}_batch-summary.xlsx", _summary_xlsx(run, batch, mask, reasons))
+        z.writestr(f"{base}_summary.xlsx", _summary_xlsx(run, batch, mask, reasons))
         z.writestr(f"{base}_summary.pdf", _pdf(run, batch, mask, reasons))
         settings = {
             "tool": f"Mix Test Analyzer v{VERSION}", "test": run["test"], "standard": _std_plain(spec, run["settings"]),
@@ -841,3 +841,146 @@ def build_zip(run, body):
         }
         z.writestr(f"{base}_settings.json", json.dumps(core.clean(settings), indent=2, ensure_ascii=False))
     return zb.getvalue(), base + ".zip"
+
+
+# ---------------------------------------------------------------- several mixes in one download
+MIX_INFO = [("vma", "Design VMA (%)"), ("nmas", "NMAS (mm)"), ("binder", "Binder content (%)"), ("pg", "Binder PG")]
+
+
+def _masks(run, item):
+    """Included flags and reasons for the stored replicates of one run."""
+    reps = run["reps"]
+    idx = run.get("ok_idx") or list(range(len(reps)))
+    inc, why = item.get("included"), item.get("reasons")
+    if inc is not None and len(inc) != len(reps) and len(inc) > max(idx, default=-1):
+        inc = [inc[i] for i in idx]
+        why = [why[i] for i in idx] if why else None
+    return [bool(x) for x in (inc or [True] * len(reps))], list(why or [""] * len(reps))
+
+
+def batch_xlsx(items):
+    """One workbook for every mix: a row per mix, then a row per specimen. items: [(run, item)]."""
+    from openpyxl import Workbook
+    from openpyxl.chart import BarChart, Reference
+    from openpyxl.styles import Alignment, Font
+    from openpyxl.utils import get_column_letter
+
+    run0 = items[0][0]
+    spec = specs.TESTS[run0["test"]]
+    grouped, wheel = bool(spec.get("grouped")), run0["test"] == "hwtt"
+    bold, unit = Font(bold=True), lambda o: f" ({_plain(o['unit'])})" if o["unit"] else ""
+    main = [o for o in spec["outputs"] if o.get("main")]
+    index = next(o for o in spec["outputs"] if o["key"] == spec["index"])
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Mixes"
+    info = [(k, l) for k, l in MIX_INFO if any((it.get("batch") or {}).get(k) for _, it in items)]
+    head = ["Mix", "Included", "Tested"]
+    fmts = [None, "0", "0"]
+    nf = lambda o: "0" if not o["dp"] else "0." + "0" * o["dp"]
+    if grouped:
+        pct = run0["settings"].get("tsr_std", "t283") != "t283"
+        head += ["TSR (%)" if pct else "TSR", "S1 dry (kPa)", "S1 COV (%)", "S1 n", "S2 conditioned (kPa)", "S2 COV (%)", "S2 n"]
+        fmts += ["0.0" if pct else "0.00", "0", "0.0", "0", "0", "0.0", "0"]
+    else:
+        for o in main:
+            head += [_plain(o["label"]) + unit(o), f"{o['key']} SD", f"{o['key']} COV (%)"]
+            fmts += [nf(o), nf(o), "0.0"]
+    head += [l for _, l in info]
+    fmts += [None] * len(info)
+    ws.append(head)
+    wr = wb.create_sheet("Specimens")
+    ext = _extras_for(run0["settings"]) if grouped else []
+    outs = spec["outputs"]
+    wr.append(["Mix", "Wheel" if wheel else "Specimen", "File"] + (["Subset"] if grouped else []) + ["Status", "Reason"]
+              + [d["label"] + " (mm)" for d in spec["dims"]] + ["Air voids (%)"]
+              + [x["label"] + (f" ({x['unit']})" if x["unit"] else "") for x in ext if x["key"] != "av"]
+              + [_plain(o["label"]) + unit(o) for o in outs] + ["Warnings"])
+    for run, it in items:
+        mask, why = _masks(run, it)
+        b = it.get("batch") or {}
+        name = str(b.get("mix") or "Mix")
+        row = [name, sum(mask), len(mask)]
+        if grouped:
+            sm = _tsr(run, mask)
+            row += [_num(sm["tsr"])]
+            for g in ("dry", "cond"):
+                row += [_num(sm[g]["mean"]), _num(sm[g]["cov"]), sm[g]["n"]]
+        else:
+            for o in main:
+                s = core.stats([r["res"]["outputs"].get(o["key"]) for r, m in zip(run["reps"], mask) if m])
+                row += [_num(s["mean"]), _num(s["sd"]), _num(s["cov"])]
+        ws.append(row + [b.get(k) or None for k, _ in info])
+        for rep, m, w in zip(run["reps"], mask, why):
+            d = rep["res"].get("dims") or rep.get("dims") or {}
+            wr.append([name, rep["label"], rep["file"]] + ([_group(rep)] if grouped else []) + ["Included" if m else "Excluded", "" if m else w]
+                      + [_num(d.get(x["key"])) for x in spec["dims"]] + [_num(d.get("av"))]
+                      + [_num(d.get(x["key"])) for x in ext if x["key"] != "av"]
+                      + [_num(rep["res"]["outputs"].get(o["key"])) for o in outs]
+                      + [" | ".join(_plain(w_) for w_ in rep["res"]["warnings"])])
+    for row in ws.iter_rows(min_row=2):
+        for c, f in zip(row, fmts):
+            if f:
+                c.number_format = f
+    k0 = len(wr[1]) - len(outs)  # first output column, counted from 1
+    for row in wr.iter_rows(min_row=2):
+        for c, o in zip(row[k0 - 1:], outs):
+            c.number_format = nf(o)
+    for sh in (ws, wr):
+        sh.freeze_panes = "B2" if sh is ws else "C2"
+        sh.auto_filter.ref = sh.dimensions
+        for c in sh[1]:
+            c.font = bold
+            c.alignment = Alignment(wrap_text=True, vertical="top")
+            sh.column_dimensions[get_column_letter(c.column)].width = 13
+        sh.column_dimensions["A"].width = max(14, min(40, 2 + max(len(str(c.value or "")) for c in sh["A"])))
+    wr.column_dimensions["B"].width = wr.column_dimensions["C"].width = 22
+    if len(items) > 1:
+        col = 4 if grouped else head.index(_plain(index["label"]) + unit(index)) + 1
+        ch = BarChart()
+        ch.type, ch.style, ch.legend = "bar", 10, None
+        ch.title = f"{head[col - 1]} by mix"
+        ch.add_data(Reference(ws, min_col=col, min_row=2, max_row=1 + len(items)))
+        ch.set_categories(Reference(ws, min_col=1, min_row=2, max_row=1 + len(items)))
+        ch.series[0].graphicalProperties.solidFill = ORANGE.lstrip("#")
+        ch.x_axis.scaling.orientation = "maxMin"
+        ch.x_axis.delete = ch.y_axis.delete = False
+        ch.y_axis.scaling.min = 0
+        ch.width, ch.height = 18, max(6, 2.5 + 0.8 * len(items))
+        ws.add_chart(ch, f"A{len(items) + 4}")
+    w3 = wb.create_sheet("Settings")
+    if wheel:
+        import hwtt_report
+        rows = hwtt_report._settings_rows(run0["settings"])
+    else:
+        rows = _settings_rows(run0["test"], run0["settings"])
+    b0 = {k: v for k, v in (items[0][1].get("batch") or {}).items() if k not in ("mix", *[k for k, _ in MIX_INFO])}
+    w3.append(["Test", spec["name"]])
+    for k, v in [r for r in _batch_rows(b0) if r[1] not in ("–", "", None)] + rows + [("Change from the standard", d) for d in run0["settings"].get("deviations", [])]:
+        w3.append([k, v])
+    w3.append(["Tool", f"Mix Test Analyzer v{VERSION}"])
+    w3.column_dimensions["A"].width, w3.column_dimensions["B"].width = 30, 70
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
+def build_mixes_zip(items, options):
+    """A folder per mix with its own report, plus one workbook for all of them."""
+    b0 = items[0][1].get("batch") or {}
+    test = _slug(specs.TESTS[items[0][0]["test"]]["name"], items[0][0]["test"])
+    base = f"{_slug(b0.get('project'), 'Project')}_{test}"
+    zb, used = io.BytesIO(), set()
+    with zipfile.ZipFile(zb, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(f"{base}_all-mixes.xlsx", batch_xlsx(items))
+        for run, it in items:
+            data, _ = build_zip(run, {**it, "options": options})
+            name = folder = _slug((it.get("batch") or {}).get("mix"), "Mix")
+            k = 2
+            while folder.lower() in used:
+                folder, k = f"{name}-{k}", k + 1
+            used.add(folder.lower())
+            with zipfile.ZipFile(io.BytesIO(data)) as q:
+                for n in q.namelist():
+                    z.writestr(f"{folder}/{n}", q.read(n))
+    return zb.getvalue(), f"{base}_{len(items)}-mixes.zip"

@@ -372,3 +372,33 @@ body { min-height: 100vh; display: flex; flex-direction: column; }
 @media (max-width: 640px) { .maphead .btn { width: 100%; } .maphead .spacer { display: none; } .fmts button { padding: 9px 10px; } .fmts small { display: block; margin: 0; text-align: left; } .sheet th, .sheet td { padding: 5px 8px; } .pick .ro { min-width: 56px; } .pick select { padding: 4px 20px 4px 8px; background-position: right 7px center; } }
 .tcard[data-act] { cursor: pointer; }
 .tcard[data-act]:hover { border-color: var(--navy); }
+
+/* mixes */
+.mixrows { display: flex; flex-direction: column; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; }
+.mixrow { display: grid; grid-template-columns: 230px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--rule-lt); min-height: 58px; }
+.mixrow:first-child { border-top: 0; }
+.mixrow.over { background: var(--navy-soft); box-shadow: inset 0 0 0 2px var(--navy); }
+.mixrow.mixnew { display: none; grid-template-columns: 1fr; text-align: center; border-top: 1px dashed var(--muted2); }
+.dragging .mixrow.mixnew { display: grid; }
+.mixname { display: flex; align-items: center; gap: 9px; }
+.mixname i, .mixsep i, .mixtabs i { width: 11px; height: 11px; border-radius: 50%; flex: none; display: inline-block; }
+.mixname input { width: 100%; min-width: 0; font-weight: 600; color: var(--navy); }
+.mixfiles { display: flex; flex-wrap: wrap; gap: 6px; }
+.mchip button { font: 400 13px var(--sans); border: 1px solid var(--rule); border-radius: 999px; background: #FFF; color: var(--ink); min-height: 34px; padding: 0 13px; cursor: grab; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mchip button:hover { border-color: var(--navy); }
+.mchip.on button { background: var(--navy); border-color: var(--navy); color: #FFF; }
+.mchip.moving { opacity: .45; }
+.mchip small { color: inherit; opacity: .75; }
+.movebar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--navy-soft); border-radius: 8px; padding: 10px 14px; font-size: 14px; color: var(--navy); }
+.mixsep td { background: var(--sheet); font: 600 13.5px var(--sans); color: var(--navy); padding-top: 9px; padding-bottom: 9px; }
+.mixsep i { margin-right: 8px; }
+.mixtabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.mixtabs button { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 15px; border: 1px solid var(--rule); border-radius: 8px; background: #FFF; color: var(--navy); font: 600 14.5px var(--sans); cursor: pointer; }
+.mixtabs button[aria-selected="true"] { background: var(--navy); border-color: var(--navy); color: #FFF; }
+.mixtabs button[aria-selected="true"] i { box-shadow: 0 0 0 2px #FFF; }
+.mixtabs button[aria-selected="true"] .warn { color: #FFB48A; }
+.mixinfo td { min-width: 110px; } .mixinfo td:first-child { min-width: 190px; } .mixinfo input { width: 100%; }
+@media (max-width: 720px) {
+  .mixrow { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 10px; }
+  .mixrow .mixfiles { grid-column: 1 / -1; grid-row: 2; }
+}

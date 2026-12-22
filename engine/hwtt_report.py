@@ -553,7 +553,7 @@ def build_zip(run, body):
                 z.writestr(f"{base}_{lab}.csv", _wheel_csv(rep))
             else:
                 z.writestr(f"{base}_{lab}.xlsx", _wheel_xlsx(run, rep, batch, m, why))
-        z.writestr(f"{base}_batch-summary.xlsx", _summary_xlsx(run, batch, mask, reasons))
+        z.writestr(f"{base}_summary.xlsx", _summary_xlsx(run, batch, mask, reasons))
         z.writestr(f"{base}_summary.pdf", _pdf(run, batch, mask, reasons))
         settings = {"tool": f"Mix Test Analyzer v{VERSION}", "test": "hwtt", "standard": "AASHTO T 324-23", "batch": batch,
                     "settings": dict(run["settings"]),

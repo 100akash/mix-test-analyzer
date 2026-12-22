@@ -408,7 +408,7 @@ def test_tsr_export():
     names = z.namelist()
     assert sum(n.endswith(".xlsx") for n in names) == 8 and any(n.endswith(".pdf") for n in names)
     from openpyxl import load_workbook
-    wb = load_workbook(io.BytesIO(z.read(next(n for n in names if n.endswith("batch-summary.xlsx")))))
+    wb = load_workbook(io.BytesIO(z.read(next(n for n in names if n.endswith("_summary.xlsx")))))
     assert wb.sheetnames[0] == "TSR"
     s = json.loads(z.read(next(n for n in names if n.endswith(".json"))))
     assert [x["included"] for x in s["replicates"]] == [False] + [True] * 6
@@ -505,3 +505,26 @@ def test_many_mixes_in_one_batch():
     e = call("export", {"run": r["run"], "batch": {"mix": "All"}, "included": [True] * 48, "reasons": [""] * 48, "options": {"format": "csv"}})
     names = zipfile.ZipFile(io.BytesIO(base64.b64decode(e["b64"]))).namelist()
     assert len(names) == len(set(names)) == 51
+
+
+def test_export_several_mixes():
+    from openpyxl import load_workbook
+    items = []
+    for mix, name in (("MixA", "Mix A"), ("MixB", "Mix A"), ("MixB", "SMA 12.5")):
+        r = call("run", {"test": "donut", "settings": {}, "files": payload(parse("donut", mix))})
+        items.append({"run": r["run"], "included": [False, True, True, True], "reasons": ["by hand", "", "", ""], "batch": {"project": "P", "mix": name, "pg": "76-22"}})
+        last = r
+    e = call("export", {"mixes": items, "options": {"format": "csv"}})
+    z = zipfile.ZipFile(io.BytesIO(base64.b64decode(e["b64"])))
+    names = z.namelist()
+    assert {n.split("/")[0] for n in names} == {"P_DONUT_all-mixes.xlsx", "MixA", "MixA-2", "SMA12.5"}  # two mixes may share a name
+    assert sum(n.endswith("_summary.pdf") for n in names) == 3
+    wb = load_workbook(io.BytesIO(z.read("P_DONUT_all-mixes.xlsx")))
+    assert wb.sheetnames == ["Mixes", "Specimens", "Settings"]
+    ws = wb["Mixes"]
+    assert ws.max_row == 4 and [c.value for c in ws[4]][:3] == ["SMA 12.5", 3, 4]
+    want = np.mean([x["outputs"]["DI"] for x in last["replicates"][1:]])
+    assert abs(ws.cell(4, 4).value - want) < 1e-9
+    assert wb["Specimens"].max_row == 13 and wb["Specimens"]["D2"].value == "Excluded" and wb["Specimens"]["E2"].value == "by hand"
+    one = call("export", {"mixes": items[:1], "options": {"format": "csv"}})
+    assert one["name"] == "P_DONUT_MixA.zip"
