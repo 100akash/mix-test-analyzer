@@ -402,3 +402,11 @@ body { min-height: 100vh; display: flex; flex-direction: column; }
   .mixrow { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 10px; }
   .mixrow .mixfiles { grid-column: 1 / -1; grid-row: 2; }
 }
+
+/* compare */
+.cmpdrop { padding: 22px 18px; }
+.cmpname { min-width: 230px; } .cmpname .small { margin: 5px 0 0 20px; overflow-wrap: anywhere; }
+.tbl.cmp td.sel { font-weight: 600; } .tbl.cmp td.sel .cov { font-weight: 400; }
+.pickl { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); } .pickl select { max-width: 240px; }
+.cmpchart { max-width: 620px; }
+@media (max-width: 720px) { .cmpname { min-width: 168px; } }

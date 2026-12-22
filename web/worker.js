@@ -6,7 +6,7 @@ const q = new URL(self.location.href).searchParams;
 // so the tool does not depend on a third-party CDN. ?pyodide=<url> points to another copy.
 const BASE = q.get("pyodide") || new URL("../vendor/pyodide/", self.location.href).href;
 const VER = q.get("v") || "";
-const FILES = ["core.py", "parse.py", "specs.py", "methods.py", "hwtt.py", "report.py", "hwtt_report.py", "routes.py"];
+const FILES = ["core.py", "parse.py", "specs.py", "methods.py", "hwtt.py", "session.py", "report.py", "hwtt_report.py", "routes.py"];
 importScripts(BASE + "pyodide.js");
 
 // openpyxl is pure Python and not part of the Pyodide distribution, so its wheels ship in vendor/.
@@ -44,7 +44,7 @@ const ready = (async () => {
 // packages for export. A route that needs one of them waits for it.
 const later = ready.then(() => need(["scipy"]));
 later.then(() => need(["openpyxl"])).then(() => need(["matplotlib"])).catch(() => {});
-const NEEDS = { preview: ["scipy"], run: ["scipy"], hwtt_group: [], hwtt_check: [], export: ["scipy", "openpyxl", "matplotlib"] };
+const NEEDS = { preview: ["scipy"], run: ["scipy"], hwtt_group: [], hwtt_check: [], open_results: [], compare_export: ["scipy", "openpyxl", "matplotlib"], export: ["scipy", "openpyxl", "matplotlib"] };
 
 self.onmessage = async (e) => {
   const { id, path, body, xlsx } = e.data;

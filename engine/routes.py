@@ -4,6 +4,7 @@ Files are read once and kept in memory here, in the browser tab. Nothing
 is sent anywhere.
 """
 import base64
+import gzip
 import json
 import math
 import traceback
@@ -13,6 +14,7 @@ import numpy as np
 import core
 import hwtt
 import parse
+import session
 import specs
 import methods
 from methods import ANALYZE
@@ -504,10 +506,12 @@ def r_parse(body):
         name = f.get("name", "file")
         try:
             data = base64.b64decode(f["b64"]) if "b64" in f else f.get("text", "")
+            # the file as added, so a download can carry the original data
+            src = gzip.compress(data if isinstance(data, bytes) else data.encode("utf-8"), 6, mtime=0)
             rd = _hwtt_file(name, data)
             if rd is not None:
                 fid = _id("f")
-                FILES[fid] = {"name": name, "hwtt": rd}
+                FILES[fid] = {"name": name, "hwtt": rd, "src": src}
                 out.append(_hwtt_info(fid, name, rd))
                 continue
             header, units, arr, meta = parse.read_table(name, data)
@@ -516,7 +520,7 @@ def r_parse(body):
             else:
                 cols, roles, notes = parse.guess_columns(header, units, arr)
             fid = _id("f")
-            FILES[fid] = {"name": name, "header": header, "units": units, "arr": arr, "meta": meta}
+            FILES[fid] = {"name": name, "header": header, "units": units, "arr": arr, "meta": meta, "src": src}
             if test in specs.TESTS and test != "hwtt":
                 for role, u in auto_units(test, fid, roles).items():
                     c = next(c for c in cols if c["index"] == roles[role])
@@ -641,8 +645,9 @@ def r_run(body):
                          "plot": res["plot"], "dims": res["dims"], "segment": res["segment"]})
             mapping = {"roles": {}, "units": {}, "columns": {}} if typed else {
                 "roles": f["roles"], "units": f.get("units", {}),
-                "columns": {r: FILES[f["id"]]["header"][int(i)] for r, i in f["roles"].items() if i not in (None, "", -1)}}
-            stored.append({"label": label, "file": fname, "res": res, "mapping": mapping, "typed": typed, "cond": cond,
+                "columns": {r: FILES[f["id"]]["header"][int(i)] for r, i in f["roles"].items() if i not in (None, "", -1)},
+                **({"all_rows": True} if f.get("all_rows") else {})}
+            stored.append({"label": label, "file": fname, "fid": None if typed else f["id"], "res": res, "mapping": mapping, "typed": typed, "cond": cond,
                            "raw_dims": f.get("dims", {})})
         except Exception as e:
             reps.append({"id": f["id"], "label": label, "file": fname, "typed": typed, "cond": cond, "error": str(e)})
@@ -715,7 +720,7 @@ def _hwtt_run(body, st):
                          "checks": checks, "warnings": res["warnings"], "notes": res["notes"], "plot": res["plot"],
                          "profile": res["profile"], "dims": dims, "setup": res["setup"], "device": res["device"],
                          "francken": res["francken"], "yin": res["yin"], "machine": res["machine"]})
-            stored.append({"label": label, "file": fname, "log": lname, "log_data": log, "res": res, "dims": dims, "raw_dims": f.get("dims", {}),
+            stored.append({"label": label, "file": fname, "fid": f["id"], "log_fid": f.get("log"), "log": lname, "log_data": log, "res": res, "dims": dims, "raw_dims": f.get("dims", {}),
                            "mapping": {"roles": f.get("roles") or {}, "units": f.get("units") or {}}})
             outs.append(res["outputs"])
         except Exception as e:
@@ -729,13 +734,38 @@ def r_export(body):
     if any(r is None for r, _ in items):
         raise ValueError("Run the analysis again before exporting.")
     if len(items) > 1:
-        data, name = report.build_mixes_zip(items, body.get("options"))
+        data, name = report.build_mixes_zip(items, body.get("options"), FILES)
     else:
-        data, name = report.build_zip(items[0][0], {**items[0][1], "options": body.get("options")})
+        data, name = report.build_zip(items[0][0], {**items[0][1], "options": body.get("options")}, FILES)
     return {"name": name, "b64": base64.b64encode(data).decode("ascii")}
 
 
-ROUTES = {"tests": r_tests, "parse": r_parse, "hwtt_group": r_hwtt_group, "hwtt_check": r_hwtt_check, "forget": r_forget, "check": r_check, "autounits": r_autounits, "preview": r_preview,
+def r_open_results(body):
+    """Read results files from earlier sessions: the JSON itself or the zip that holds it."""
+    out = []
+    for f in body.get("files", []):
+        try:
+            out.append(session.open_results(f.get("name", "file"), base64.b64decode(f["b64"])))
+        except Exception as e:
+            out.append({"name": f.get("name", "file"), "error": str(e)})
+    return {"files": out}
+
+
+def r_compare_export(body):
+    """One workbook for the mixes in the comparison. They can come from runs in this session or from results files."""
+    import report
+    items = []
+    for m in body["mixes"]:
+        run = session.as_run(body["test"], m.get("settings"), m["specimens"]) if m.get("specimens") else RUNS.get(m.get("run"))
+        if run is None:
+            raise ValueError("Run the analysis again before exporting.")
+        items.append((run, m))
+    data = report.batch_xlsx(items, compare=body.get("reference") or 0)
+    name = f"{report._slug(specs.TESTS[body['test']]['name'], body['test'])}_comparison_{len(items)}-mixes.xlsx"
+    return {"name": name, "b64": base64.b64encode(data).decode("ascii")}
+
+
+ROUTES = {"open_results": r_open_results, "compare_export": r_compare_export, "tests": r_tests, "parse": r_parse, "hwtt_group": r_hwtt_group, "hwtt_check": r_hwtt_check, "forget": r_forget, "check": r_check, "autounits": r_autounits, "preview": r_preview,
           "run": r_run, "export": r_export}
 
 

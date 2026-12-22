@@ -531,7 +531,7 @@ def _pdf(run, batch, mask, reasons):
 
 
 # ---------------------------------------------------------------- zip
-def build_zip(run, body):
+def build_zip(run, body, files=None):
     reps = run["reps"]
     batch = body.get("batch") or {}
     idx = run.get("ok_idx") or list(range(len(reps)))
@@ -555,9 +555,7 @@ def build_zip(run, body):
                 z.writestr(f"{base}_{lab}.xlsx", _wheel_xlsx(run, rep, batch, m, why))
         z.writestr(f"{base}_summary.xlsx", _summary_xlsx(run, batch, mask, reasons))
         z.writestr(f"{base}_summary.pdf", _pdf(run, batch, mask, reasons))
-        settings = {"tool": f"Mix Test Analyzer v{VERSION}", "test": "hwtt", "standard": "AASHTO T 324-23", "batch": batch,
-                    "settings": dict(run["settings"]),
-                    "wheels": [{"label": r["label"], "file": r["file"], "profile_log": r.get("log"), "mapping": r.get("mapping"),
-                                "dimensions": r["dims"], "included": m, "reason": why} for r, m, why in zip(reps, mask, reasons)]}
-        z.writestr(f"{base}_settings.json", json.dumps(core.clean(settings), indent=2, ensure_ascii=False))
+        if files is not None:
+            import session
+            z.writestr(f"{base}_results.json", session.pack([(run, body)], files, VERSION))
     return zb.getvalue(), base + ".zip"

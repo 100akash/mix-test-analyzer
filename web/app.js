@@ -21,6 +21,7 @@
     no: 1, nextNo: 2, exported: false, batches: [],  // batches: earlier batches kept for comparison this session
     wheels: [], hw: {}, showHold: false,  // column step: rows before the test unfolded
     mixes: [], mixOf: {}, mixRuns: {}, mixSel: null, mixNo: 1, oneMix: false, picked: [],  // files sorted into mixes. Each mix has its own run. S.run is the mix on screen.
+    uid: null, added: [], cmpTest: null, cmpRef: null, cmpKey: null,  // comparison: mixes from results files, the reference mix, the result shown
     showTemp: false, profSel: null,  // HWTT: files grouped into wheels, and upload checks per wheel
   };
   const spec = () => S.specs[S.test];
@@ -87,7 +88,7 @@
     if (mixId === "new") { const n = app.querySelector(`[data-mixname="${m.id}"]`); if (n) n.focus(); }
   }
   // Results are kept per mix. The one on screen lives in S.run, S.manual and so on; the others wait in S.mixRuns.
-  const RUN_KEYS = ["run", "manual", "reasons", "outlier", "curveSel", "profSel"];
+  const RUN_KEYS = ["uid", "run", "manual", "reasons", "outlier", "curveSel", "profSel"];
   const stash = () => { if (S.run && S.mixSel) { const o = {}; RUN_KEYS.forEach((k) => (o[k] = S[k])); S.mixRuns[S.mixSel] = o; } };
   function showMix(id) {
     stash(); const o = S.mixRuns[id]; if (!o) return;
@@ -182,14 +183,14 @@
   const unitText = (u) => ({ kn: "kN", n: "N", lbf: "lbf", kip: "kip", mm: "mm", in: "in", um: "µm", s: "s", ms: "ms", min: "min", c: "°C", f: "°F" }[u] || u || "");
 
   /* ------------------------------------------------------------ steps bar */
-  const STEPS = ["Test", "Upload", "Process", "Results"];
+  const STEPS = ["Test", "Upload", "Process", "Results", "Compare"];
   function canGo(n) {
     if (n === 1) return true;
     if (n === 2) return !!S.test;
     if (n === 3) return (S.files.length > 0 || (isTSR() && S.typed.some(typedOk))) && allConfirmed() && S.typed.every((p) => !isTSR() || typedOk(p))
       && (!isHW() || S.wheels.length > 0);
     if (n === 4) return !!S.run;
-    return false;
+    return n === 5;  // open at any time, also with only earlier results
   }
   function stepState(n) {
     if (n === 1) return S.test && String(S.temp).trim() !== "" ? "done" : "todo";
@@ -212,6 +213,7 @@
       const ok = enoughReps() && S.run.replicates.every((r) => !r.error && !r.warnings.length) && !(cv != null && cv > COV_FLAG);
       return ok ? "done" : "attn";
     }
+    if (n === 5) return cmpViews().length > 1 && (S.step === 5 || S.added.length) ? "done" : "todo";
     return "todo";
   }
   const STATE_TITLE = { done: "Done", attn: "Needs your attention", todo: "Not started" };
@@ -222,6 +224,7 @@
       if (n === 1 && st === "done") sub = `: ${esc(spec().name)}, ${esc(S.temp || "–")} °${S.tempUnit}`;
       if (n === 2 && S.files.length) sub = `: ${S.files.length} file${S.files.length === 1 ? "" : "s"}`;
       if (n === 2 && isTSR() && S.typed.length) sub = `: ${specimens().length} specimen${specimens().length === 1 ? "" : "s"}`;
+      if (n === 5 && S.added.length) sub = `: ${S.added.length} added`;
       return `<button class="step" data-go="${n}" ${cur ? 'aria-current="step"' : ""} ${canGo(n) ? "" : "disabled"} title="${STATE_TITLE[st]}">
         <span class="n ${st}">${n}</span><span>${t}${sub}</span></button>`;
     }).join("") + (S.files.length ? `<button class="stepclear" data-act="clearfiles" title="Remove all loaded files. You can undo this.">Clear files</button>` : "");
@@ -253,6 +256,10 @@
       const p = specimens().filter((f) => !dimsReady(f.id)).length;
       if (p) { txt = `Enter the dimensions or accept the defaults for ${p} specimen${p === 1 ? "" : "s"}.`; btn = `<button class="btn soft small" data-act="acceptall">Accept all defaults</button>`; }
       else { txt = "Dimensions are in. Check the fit, then run the analysis."; btn = `<button class="btn primary small" data-act="run">Run analysis</button>`; }
+    } else if (S.step === 5) {
+      const n = cmpViews().length;
+      txt = !n ? "Add the zip or results file from an earlier download." : n === 1 ? "One mix so far. Add earlier results, or process another mix, to compare." : `${n} mixes side by side. Pick the reference mix, then download the comparison.`;
+      btn = "";
     } else if (S.step === 4) {
       const sp4 = S.specs[S.run.test], { inc } = included(), nI = inc.filter(Boolean).length;
       const nW = S.run.replicates.filter((r) => r.error || (r.warnings && r.warnings.length)).length;
@@ -264,7 +271,7 @@
       else if (cv != null && cv > COV_FLAG && S.run.test !== "hwtt") txt = `All checks pass, but the ${esc(S.short[sp4.index] || sp4.index)} COV is ${cv.toFixed(1)}%${sp4.grouped ? " in a subset" : ""}. Look at the curves for an outlier, then export.`;
       else txt = mn ? `${mn}all replicates pass their checks. Look at each mix, then export.` : "All replicates pass their checks. Review the results, then export.";
       btn = `<button class="btn primary small" data-act="export" ${S.busy ? "disabled" : ""}>${S.busy ? "Building files…" : mn ? `Export all ${mixViews().length} mixes (.zip)` : "Export results (.zip)"}</button>`;
-      if (S.exported && !S.busy) { txt = "Results exported. To add more mixes, process another batch with the same test."; btn = `<button class="btn primary small" data-act="newbatch">Process another batch</button>`; }
+      if (S.exported && !S.busy) { txt = "Results exported. Compare the mixes, or process another batch."; btn = `<button class="btn primary small" data-go="5">Compare mixes</button>`; }
     }
     return `<div class="guide"><span class="pill">Next</span><span class="gt">${txt}</span>${btn}</div>`;
   }
@@ -278,7 +285,7 @@
   function render() {
     if (frozen) return;
     renderSteps();
-    const f = [null, viewTest, viewUpload, viewProcess, viewResults][S.step];
+    const f = [null, viewTest, viewUpload, viewProcess, viewResults, viewCompare][S.step];
     app.innerHTML = guide() + f() + footer();
     after();
   }
@@ -921,27 +928,26 @@
         ${G ? `<section class="card"><h3>Dry vs. conditioned</h3>${bars}<p class="small muted">Bars: mean S<sub>t</sub> of the included specimens. Whiskers: ± 1 SD. Dots: specimens. Hollow dots were excluded.</p></section>`
           : `<section class="card"><h3>${idx.label} by replicate</h3>${bars}<p class="small muted">Line: mean of the included set. Grey: excluded.</p></section>`}
       </div>
-      ${compareCard()}
       <section class="card"><h3>Export</h3>
         ${mixViews().length > 1 ? `<p class="small"><strong>All ${mixViews().length} mixes:</strong> one Excel file with a row per mix and a row per specimen, and a folder per mix. Each folder holds that mix's own report, as listed here for ${esc(mixName(curMix()))}.</p>` : ""}
         <ul class="small" style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px">
           <li><strong>${S.exp.format === "csv" ? "CSV" : "XLSX"} × ${reps.length}</strong> <span class="mono">${esc(base)}_${esc(String(reps[0].label).replace(/\s*·\s*/g, "-").replace(/\s+/g, ""))}.${S.exp.format}</span>, one per replicate. ${S.exp.format === "csv" ? "Processed data only." : "Summary sheet (inputs, settings, outputs, checks) with a chart · Data sheet (time, zeroed and trimmed, fitted) · Fit sheet."}</li>
           <li><strong>XLSX</strong> <span class="mono">${esc(base)}_summary.xlsx</span>. All replicates in one table, stats for the included set and for all.</li>
           <li><strong>PDF</strong> <span class="mono">${esc(base)}_summary.pdf</span>. Page 1 summary and protocol, one page per replicate, then methods and references.</li>
-          <li><strong>JSON</strong> <span class="mono">${esc(base)}_settings.json</span>. Mapping, settings, dimensions and exclusions.</li></ul>
+          <li><strong>JSON</strong> <span class="mono">${mixViews().length > 1 ? "" : esc(base)}_results.json</span>. ${mixViews().length > 1 ? "One for all mixes. " : ""}Keep this one. It holds the results, dimensions, settings and original files. Add it in Compare to bring these mixes back.</li></ul>
         <div class="row"><div class="seg" role="group"><button data-act="efmt" data-v="xlsx" aria-pressed="${S.exp.format === "xlsx"}">Excel with charts</button><button data-act="efmt" data-v="csv" aria-pressed="${S.exp.format === "csv"}">CSV, data only</button></div>
           <label class="toggle"><input type="checkbox" data-act="eexcl" ${S.exp.include_excluded ? "checked" : ""}><span>Include excluded replicates</span></label><span class="spacer"></span>
           ${exportButtons(base)}</div>
         <p class="small muted">The first export loads the Excel and PDF libraries. It can take a few seconds.</p>
       </section>
       <div class="foot"><button class="btn" data-go="3">Back to processing</button><span class="spacer"></span>
-        <button class="btn navy" data-act="newbatch">Process another batch</button></div>`;
+        <button class="btn" data-act="newbatch">Process another batch</button><button class="btn navy" data-go="5">Compare mixes</button></div>`;
   }
 
   /* ------------------------------------------------------------ batches and comparison */
   // Everything that belongs to one batch. Test choice, settings and project carry over to the next batch.
   const BATCH_KEYS = ["no", "domain", "test", "temp", "tempUnit", "settings", "dimMode", "files", "active", "confirmed", "checks", "previewFile",
-    "dims", "labels", "batch", "run", "manual", "reasons", "outlier", "curveSel", "exp", "seen", "exported", "example", "cond", "typed", "wheels", "hw", "showTemp", "profSel", "mixes", "mixOf", "mixRuns", "mixSel", "oneMix"];
+    "dims", "labels", "batch", "run", "uid", "manual", "reasons", "outlier", "curveSel", "exp", "seen", "exported", "example", "cond", "typed", "wheels", "hw", "showTemp", "profSel", "mixes", "mixOf", "mixRuns", "mixSel", "oneMix"];
   function snapBatch() { const o = {}; BATCH_KEYS.forEach((k) => (o[k] = S[k])); return o; }
   function loadBatch(o) { BATCH_KEYS.forEach((k) => (S[k] = o[k])); S.preview = null; S.fileErrors = []; }
   const batchName = (b) => { if (b.mix) return mixName(b.mix, b); const m = usedMixes(b); return !m.length ? `Batch ${b.no}` : mixName(m[0], b) + (m.length > 1 ? ` and ${m.length - 1} more` : ""); };
@@ -995,52 +1001,122 @@
     const { inc } = included(b);
     return stats(b.run.replicates.map((r, i) => (inc[i] && r.outputs ? r.outputs[key] : null)));
   }
-  function compareCard() {
-    const sp = S.specs[S.run.test];
-    const all = [...S.batches.flatMap((b, i) => (b.run ? mixViews(b) : [b]).map((v) => ({ ...v, idx: i }))), ...mixViews().map((v) => ({ ...v, idx: -1, current: v.mix.id === S.mixSel }))].sort((a, b) => a.no - b.no);
-    const same = all.filter((b) => b.run && b.run.test === S.run.test);
-    const other = all.filter((b) => b.idx >= 0 && !(b.run && b.run.test === S.run.test));
-    if (same.length < 2 && !other.length) return "";
-    const otherLine = other.length ? `<p class="small muted">Other batches this session: ${other.map((b) => `${esc(b.run ? S.specs[b.run.test].name : "Not run")} · ${esc(batchName(b))} ${b.run ? `<button class="linkbtn" data-act="openbatch" data-i="${b.idx}" data-mix="${b.mix ? b.mix.id : ""}">Open</button>` : ""}`).join(" &nbsp;·&nbsp; ")}</p>` : "";
-    if (same.length < 2) return `<section class="card compare"><h3>Compare mixes</h3><p class="small muted">Process another ${esc(sp.name)} batch to compare mixes here.</p>${otherLine}</section>`;
-    const G = !!sp.grouped;
-    // TSR batches compare S1, S2 and TSR. TSR is a ratio (T 283) or a percent (D4867).
-    const outs = G ? [{ key: "S1", label: "S1", unit: "kPa", dp: 0 }, { key: "S2", label: "S2", unit: "kPa", dp: 0 }, { key: "TSR", label: "TSR", unit: "", dp: 2 }] : sp.outputs.filter((o) => o.main);
-    const idx = G ? outs[2] : sp.outputs.find((o) => o.key === sp.index);
-    const bstat = (b, key) => {
-      if (!G) return batchStats(b, key);
-      const t = tsrSum(b);
-      if (key === "TSR") return { mean: t.value, cov: null, text: t.text };
-      const g = t[key === "S1" ? "dry" : "cond"];
-      return { mean: g.mean, cov: g.cov };
-    };
-    const rows = same.map((b) => {
-      const { inc } = included(b);
-      const nI = inc.filter(Boolean).length, nAll = b.run.replicates.length;
-      const cells = outs.map((o) => { const st = bstat(b, o.key); return `<td class="n">${st.text || fmtOut(o, st.mean)}<span class="cov">${st.cov == null ? "" : "COV " + st.cov.toFixed(1) + "%"}</span></td>`; }).join("");
-      const act = b.current ? '<span class="chip navy">Showing</span>'
-        : b.idx < 0 ? `<button class="linkbtn" data-act="showmix" data-id="${b.mix.id}">Open</button>`
-        : `<button class="linkbtn" data-act="openbatch" data-i="${b.idx}" data-mix="${b.mix.id}">Open</button> <button class="x" type="button" data-act="rmbatch" data-i="${b.idx}" data-mix="${b.mix.id}" title="Remove this mix" aria-label="Remove ${esc(batchName(b))}">✕</button>`;
-      return `<tr class="${b.current ? "cur" : ""}"><td><strong>${esc(batchName(b))}</strong><div class="small muted">Batch ${b.no}${b.batch.project ? " · " + esc(b.batch.project) : ""}</div></td>
-        <td class="n">${esc(b.temp)} °${b.tempUnit}</td><td class="n">${nI}${nI < nAll ? ` of ${nAll}` : ""}</td>${cells}<td class="act">${act}</td></tr>`;
+  // All mixes that can be compared: this session's, then those from results files.
+  function cmpAll() {
+    const live = [...S.batches.flatMap((b, i) => mixViews(b).map((v) => ({ ...v, idx: i }))), ...mixViews().map((v) => ({ ...v, idx: -1 }))].sort((a, b) => a.no - b.no);
+    return live.concat(S.added);
+  }
+  // One test at a time.
+  const cmpTests = () => [...new Set(cmpAll().map((v) => v.run.test))];
+  const cmpTest = () => { const t = cmpTests(); return t.includes(S.cmpTest) ? S.cmpTest : S.run && t.includes(S.run.test) ? S.run.test : t[0]; };
+  const cmpViews = () => { const t = cmpTest(); return cmpAll().filter((v) => v.run.test === t); };
+  const cmpRef = (vs) => vs.find((v) => v.uid === S.cmpRef) || vs[0];
+  // TSR mixes compare S1, S2 and TSR. TSR is a ratio (T 283) or a percent (D4867).
+  function cmpOutputs(sp, vs) {
+    if (!sp.grouped) return sp.outputs.filter((o) => o.main);
+    const pct = vs.some((v) => v.run.settings.tsr_std && v.run.settings.tsr_std !== "t283");
+    return [{ key: "TSR", label: "TSR", unit: "", dp: pct ? 1 : 2 }, { key: "S1", label: "S1, dry", unit: "kPa", dp: 0 }, { key: "S2", label: "S2, conditioned", unit: "kPa", dp: 0 }];
+  }
+  function cmpStat(v, key) {
+    const sp = S.specs[v.run.test];
+    if (!sp.grouped) return batchStats(v, key);
+    const t = tsrSum(v);
+    return key === "TSR" ? { mean: t.value, sd: null, cov: null, text: t.text } : t[key === "S1" ? "dry" : "cond"];
+  }
+  function cmpPoints(v, key) {
+    const sp = S.specs[v.run.test], { inc } = included(v);
+    if (sp.grouped && key === "TSR") return [];
+    return v.run.replicates.map((q, i) => ({ v: q.outputs && (!sp.grouped || !!q.cond === (key === "S2")) ? q.outputs[sp.grouped ? "ITS" : key] : null, inc: inc[i] })).filter((q) => fin(q.v));
+  }
+  const cmpMode = (v) => (S.specs[v.run.test].kind === "wheel" || !["ifit", "idealct", "donut", "dct"].includes(v.run.test) ? "" : v.run.settings.mode === "raw" ? "Raw" : "Fitted");
+  const plain = (h) => String(h).replace(/<[^>]+>/g, "");
+  function dropResults() {
+    return `<div class="drop cmpdrop" id="cmpdrop"><h3>Add earlier results</h3>
+        <p class="small muted">Drop the zip from an earlier download, or the <span class="mono">_results.json</span> file inside it.</p>
+        <label class="btn navy">Browse files<input type="file" id="cmpinput" accept=".json,.zip" multiple hidden></label></div>
+      ${S.cmpErrors && S.cmpErrors.length ? `<div class="notice err"><ul>${S.cmpErrors.map((e) => `<li><strong>${esc(e.name)}:</strong> ${esc(e.error)}</li>`).join("")}</ul></div>` : ""}`;
+  }
+  function viewCompare() {
+    const vs = cmpViews(), tests = cmpTests();
+    const head = `<section class="stack"><h1>Compare</h1><p class="lead">See mixes side by side, from this session and from earlier downloads.</p></section>`;
+    const foot = `<div class="foot">${S.run ? '<button class="btn" data-go="4">Back to results</button>' : ""}<span class="spacer"></span>${S.run ? '<button class="btn" data-act="newbatch">Process another batch</button>' : S.batches.length || S.files.length ? "" : '<button class="btn" data-go="1">Process test files</button>'}</div>`;
+    const drop = `<section class="card">${dropResults()}</section>`;
+    if (!vs.length) return `${head}${drop}<p class="small muted">Mixes you process in this session are listed here too.</p>${foot}`;
+    const test = cmpTest(), sp = S.specs[test], outs = cmpOutputs(sp, vs), ref = cmpRef(vs);
+    const o = outs.find((x) => x.key === S.cmpKey) || outs.find((x) => x.key === sp.index) || outs[0];
+    const twoStd = sp.grouped && new Set(vs.map((v) => v.run.settings.tsr_std || "t283")).size > 1;
+    const r0 = cmpStat(ref, o.key).mean;
+    const names = vs.map((v) => mixName(v.mix, v).toLowerCase()), twice = names.some((n, i) => names.indexOf(n) !== i);
+    const rows = vs.map((v, k) => {
+      const nI = included(v).inc.filter(Boolean).length, nAll = v.run.replicates.length, m = cmpStat(v, o.key).mean;
+      const cells = outs.map((x) => { const st = cmpStat(v, x.key); return `<td class="n${x === o ? " sel" : ""}">${st.text || fmtOut(x, st.mean)}<span class="cov">${st.cov == null ? "" : "COV " + st.cov.toFixed(1) + "%"}</span></td>`; }).join("");
+      const d = v === ref ? '<span class="muted">Reference</span>' : twoStd && o.key === "TSR" || !fin(m) || !fin(r0) || !r0 ? "–" : `${m >= r0 ? "+" : "−"}${Math.abs(100 * (m / r0 - 1)).toFixed(1)}%`;
+      const from = v.ext ? `From ${esc(v.src)}` : `This session${S.batches.length ? `, batch ${v.no}` : ""}`;
+      const act = v.ext ? `<button class="x" type="button" data-act="rmadded" data-uid="${esc(v.uid)}" title="Remove this mix from the comparison" aria-label="Remove ${esc(mixName(v.mix, v))}">✕</button>`
+        : v.idx < 0 ? `<button class="linkbtn" data-act="showmix" data-id="${v.mix.id}">Open</button>`
+        : `<button class="linkbtn" data-act="openbatch" data-i="${v.idx}" data-mix="${v.mix.id}">Open</button> <button class="x" type="button" data-act="rmbatch" data-i="${v.idx}" data-mix="${v.mix.id}" title="Remove this mix from the session" aria-label="Remove ${esc(mixName(v.mix, v))}">✕</button>`;
+      return `<tr class="${v === ref ? "cur" : ""}"><td class="cmpname"><label class="mixname"><i style="background:${mixColor(k)}"></i><input type="text" data-cmpname="${esc(v.uid)}" value="${esc(v.mix.name)}" placeholder="${esc(mixName(v.mix, v))}" maxlength="60" aria-label="Mix name"></label>
+        <div class="small muted">${[from, cmpMode(v), v.temp !== "" && v.temp != null ? `${esc(v.temp)} °${esc(v.tempUnit)}` : "", v.batch.project ? esc(v.batch.project) : ""].filter(Boolean).join(" · ")}</div></td>
+        <td class="n">${nI}${nI < nAll ? ` of ${nAll}` : ""}</td>${cells}<td class="n">${d}</td><td class="act">${act}</td></tr>`;
     }).join("");
     const diff = [];
-    if (new Set(same.map((b) => `${b.temp}${b.tempUnit}`)).size > 1) diff.push("test temperature");
-    if (new Set(same.map((b) => b.run.settings.mode)).size > 1) diff.push("data mode (raw or fitted)");
-    if (G && new Set(same.map((b) => b.run.settings.tsr_std)).size > 1) diff.push("standard (TSR is a ratio in T 283 and a percent in D4867)");
-    if (G && new Set(same.map((b) => b.run.settings.cond_label)).size > 1) diff.push("conditioning");
-    const chart = G ? compareSVG(same.map((b) => { const t = tsrSum(b); return { label: batchName(b), cur: !!b.current, st: { mean: t.value, sd: null }, pts: [] }; }), { dp: same.every((b) => (b.run.settings.tsr_std || "t283") === "t283") ? 2 : 1 })
-      : compareSVG(same.map((b) => {
-      const { inc } = included(b);
-      return { label: batchName(b), cur: !!b.current, st: batchStats(b, sp.index), pts: b.run.replicates.map((r, i) => ({ v: r.outputs ? r.outputs[sp.index] : null, inc: inc[i] })) };
-    }), idx);
-    return `<section class="card compare"><h3>Compare mixes</h3>
-      <p class="small muted">${same.length} ${esc(sp.name)} mixes from this session. Means of the included replicates.</p>
-      ${diff.length ? `<div class="notice">These mixes differ in ${diff.join(" and ")}. Keep that in mind when you compare them.</div>` : ""}
-      <div class="grid-side narrow cmpgrid">
-        <div class="tblwrap"><table class="tbl cmp"><thead><tr><th>Mix</th><th class="n">Temp</th><th class="n">n</th>${outs.map((o) => `<th class="n">${esc(S.short[o.key] || o.key)}</th>`).join("")}<th></th></tr></thead><tbody>${rows}</tbody></table></div>
-        <div>${chart}<p class="small muted">${G ? "Bars: TSR of each mix, from its included specimens." : `Bars: mean ${esc(idx.label.replace(/<[^>]+>/g, ""))}. Whiskers: ± 1 SD. Dots: replicates. Hollow dots were excluded.`}</p></div>
-      </div>${otherLine}</section>`;
+    if (new Set(vs.map((v) => `${parseFloat(v.temp)}${v.tempUnit}`)).size > 1) diff.push("test temperature");
+    if (new Set(vs.map(cmpMode)).size > 1) diff.push("data mode (raw or fitted)");
+    if (twoStd) diff.push("standard (TSR is a ratio in T 283 and a percent in D4867)");
+    if (sp.grouped && new Set(vs.map((v) => v.run.settings.cond_label)).size > 1) diff.push("conditioning");
+    const chart = rowsSVG(vs.map((v, k) => { const st = cmpStat(v, o.key); return { label: mixName(v.mix, v), fill: mixColor(k), op: 0.4, cur: v === ref, m: st.mean, sd: st.sd, pts: cmpPoints(v, o.key) }; }), o, `${plain(o.label)} by mix`);
+    return `${head}
+      ${tests.length > 1 ? `<div class="mixtabs" role="tablist" aria-label="Test">${tests.map((t) => `<button role="tab" data-act="cmptest" data-t="${t}" aria-selected="${t === test}">${esc(S.specs[t].name)}</button>`).join("")}</div>` : ""}
+      <section class="card compare"><div class="row"><h3>${esc(sp.name)}: ${vs.length} mix${vs.length === 1 ? "" : "es"}</h3><span class="spacer"></span>
+          <label class="pickl">Reference<select data-act="cmpref">${vs.map((v) => `<option value="${esc(v.uid)}" ${v === ref ? "selected" : ""}>${esc(mixName(v.mix, v))}${twice && v.ext ? ` (${esc(v.src)})` : ""}</option>`).join("")}</select></label>
+          <button class="btn primary" data-act="cmpexport" ${S.busy || vs.length < 2 ? "disabled" : ""}>${S.busy ? "Building file…" : "Download comparison (.xlsx)"}</button></div>
+        ${diff.length ? `<div class="notice">These mixes differ in ${diff.join(" and ")}. Keep that in mind when you compare them.</div>` : ""}
+        ${twice ? '<div class="notice">Some mixes have the same name. Rename them here so you can tell them apart.</div>' : ""}
+        <div class="tblwrap"><table class="tbl cmp"><thead><tr><th>Mix</th><th class="n">n</th>${outs.map((x) => `<th class="n">${esc(S.short[x.key] || x.key)}</th>`).join("")}<th class="n">${esc((S.short[o.key] || o.key).split(" ")[0])} vs. reference</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="small muted">Means of the included specimens. Rename a mix here if you need to.</p></section>
+      <div class="grid-side narrow">
+        <section class="card"><div class="row"><h3>One result, all mixes</h3><span class="spacer"></span><label class="pickl">Result<select data-act="cmpkey">${outs.map((x) => `<option value="${esc(x.key)}" ${x === o ? "selected" : ""}>${esc(plain(x.label))}${x.unit ? ` (${esc(plain(x.unit))})` : ""}</option>`).join("")}</select></label></div>
+          <div class="cmpchart">${chart}</div><p class="small muted">${sp.grouped && o.key === "TSR" ? "Bars: TSR of each mix, from its included specimens." : "Bars: mean. Whiskers: ± 1 SD. Dots: specimens. Hollow dots were excluded."}</p></section>
+        ${drop}
+      </div>${foot}`;
+  }
+  async function addResults(list) {
+    const arr = [...list]; if (!arr.length) return;
+    S.busy = true; S.cmpErrors = []; toast(`Reading ${arr.length} file${arr.length === 1 ? "" : "s"}…`);
+    try {
+      const r = await API("open_results", { files: await Promise.all(arr.map(async (f) => ({ name: f.name, b64: await toB64(f) }))) });
+      const have = new Set(cmpAll().map((v) => v.uid)); let n = 0, dup = 0, last = null;
+      r.files.forEach((f) => {
+        if (f.error) { S.cmpErrors.push(f); return; }
+        last = f.test;
+        f.mixes.forEach((m, k) => {
+          const uid = String(m.id || `${f.name}#${k}`);
+          if (have.has(uid)) { dup++; return; }
+          have.add(uid); n++;
+          const d = m.details, mix = { id: "x" + uid, name: m.name }, manual = {}, reasons = {};
+          const replicates = m.specimens.map((q, i) => { const id = `${uid}.${i}`; if (!q.included) { manual[id] = false; reasons[id] = q.reason; } return { id, label: q.label, file: q.file, cond: q.cond, dims: q.dims, outputs: q.outputs, warnings: q.warnings, notes: [] }; });
+          S.added.push({ ext: true, uid, src: f.name, no: 1e6, test: f.test, temp: d.temp == null ? "" : String(d.temp), tempUnit: d.temp_unit === "F" ? "F" : "C", batch: { project: String(d.project || ""), date: d.date }, details: d,
+            mix, mixes: [mix], mixOf: {}, mixRuns: {}, mixSel: mix.id, run: { test: f.test, settings: m.settings, replicates }, manual, reasons, outlier: false });
+        });
+      });
+      if (n && last) S.cmpTest = last;
+      toast(n ? `Added ${n} mix${n === 1 ? "" : "es"}${dup ? `. ${dup} already listed` : ""}` : dup ? "These mixes are already listed." : "No results were added.", !n && !dup);
+    } catch (e) { toast(e.message, true); }
+    S.busy = false; render();
+  }
+  async function exportCompare() {
+    const vs = cmpViews(), ref = cmpRef(vs);
+    S.busy = true; render();
+    try {
+      const r = await API("compare_export", { test: cmpTest(), reference: vs.indexOf(ref), mixes: vs.map((v) => {
+        const { inc, why } = included(v);
+        const b = v.ext ? { ...v.details, mix: mixName(v.mix, v) } : { ...batchOf(v.mix, v), temp: v.temp, temp_unit: v.tempUnit };
+        const it = { included: inc, reasons: why, batch: b, source: v.ext ? v.src : "This session" };
+        return v.ext ? { ...it, settings: v.run.settings, specimens: v.run.replicates } : { ...it, run: v.run.run };
+      }) });
+      saveFile(r, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    } catch (e) { toast(e.message, true); }
+    S.busy = false; render();
   }
   // One row per item, for more items than fit side by side. The names stay readable at any count.
   function rowsSVG(items, o, aria) {
@@ -1055,7 +1131,7 @@
       const y = T + k * rh + rh / 2, h = rh * 0.62;
       g += `<g><title>${esc(it.label)}: ${fmtOut(o, it.m)}</title><text x="${L - 6}" y="${y + 4}" text-anchor="end" style="${it.cur ? "font-weight:700;fill:#13294B" : "fill:#1C1C1A"}">${esc(cut(it.label))}</text>`;
       if (fin(it.m)) {
-        g += `<rect x="${L}" y="${y - h / 2}" width="${sx(it.m) - L}" height="${h}" fill="${it.fill}"/>`;
+        g += `<rect x="${L}" y="${y - h / 2}" width="${sx(it.m) - L}" height="${h}" fill="${it.fill}"${it.op ? ` fill-opacity="${it.op}"` : ""}/>`;
         if (it.sd != null) { const a = sx(Math.max(0, it.m - it.sd)), b = sx(it.m + it.sd); g += `<path d="M${a} ${y}H${b}M${a} ${y - 4}v8M${b} ${y - 4}v8" stroke="#13294B" stroke-width="1.4" fill="none"/>`; }
       }
       it.pts.forEach((p) => { if (fin(p.v)) g += `<circle cx="${sx(p.v).toFixed(1)}" cy="${y}" r="2.6" fill="${p.inc ? "#13294B" : "#FFF"}" stroke="${p.inc ? "#13294B" : "#9A968C"}" stroke-width="1.2"/>`; });
@@ -1281,19 +1357,18 @@
         <div class="tblwrap"><table class="tbl"><thead><tr><th>Include</th><th>Wheel</th><th class="n">Rut 5k mm</th><th class="n">Passes</th><th class="n">Rut end mm</th><th class="n">SIP</th><th>Checks</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>
         <p class="small muted">Untick a wheel to exclude it. The reason goes into the report. Warnings never remove a wheel on their own.</p>
         ${warnList ? `<div class="notice"><strong>Warnings and notes</strong><ul>${warnList}</ul></div>` : ""}</section>
-      ${compareCard()}
       <section class="card"><h3>Export</h3>
         ${mixViews().length > 1 ? `<p class="small"><strong>All ${mixViews().length} mixes:</strong> one Excel file with a row per mix and a row per specimen, and a folder per mix. Each folder holds that mix's own report, as listed here for ${esc(mixName(curMix()))}.</p>` : ""}
         <ul class="small" style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px">
           <li><strong>${S.exp.format === "csv" ? "CSV" : "XLSX"} × ${reps.length}</strong>, one per wheel. ${S.exp.format === "csv" ? "Passes, rut, water and the Francken fit." : "Summary sheet (inputs, settings, results, other parameters) with a chart · Data sheet · Profile sheet when a log was added."}</li>
           <li><strong>XLSX</strong> <span class="mono">${esc(base)}_summary.xlsx</span>. All wheels in one table, stats and the left vs. right check.</li>
           <li><strong>PDF</strong> <span class="mono">${esc(base)}_summary.pdf</span>. Summary, one page per wheel, then methods and references.</li>
-          <li><strong>JSON</strong> <span class="mono">${esc(base)}_settings.json</span>. Files, settings, dimensions and exclusions.</li></ul>
+          <li><strong>JSON</strong> <span class="mono">${mixViews().length > 1 ? "" : esc(base)}_results.json</span>. ${mixViews().length > 1 ? "One for all mixes. " : ""}Keep this one. It holds the results, dimensions, settings and original files. Add it in Compare to bring these mixes back.</li></ul>
         <div class="row"><div class="seg" role="group"><button data-act="efmt" data-v="xlsx" aria-pressed="${S.exp.format === "xlsx"}">Excel with charts</button><button data-act="efmt" data-v="csv" aria-pressed="${S.exp.format === "csv"}">CSV, data only</button></div>
           <label class="toggle"><input type="checkbox" data-act="eexcl" ${S.exp.include_excluded ? "checked" : ""}><span>Include excluded wheels</span></label><span class="spacer"></span>
           ${exportButtons(base)}</div>
         <p class="small muted">The first export loads the Excel and PDF libraries. It can take a few seconds.</p></section>
-      <div class="foot"><button class="btn" data-go="3">Back to processing</button><span class="spacer"></span><button class="btn navy" data-act="newbatch">Process another batch</button></div>`;
+      <div class="foot"><button class="btn" data-go="3">Back to processing</button><span class="spacer"></span><button class="btn" data-act="newbatch">Process another batch</button><button class="btn navy" data-go="5">Compare mixes</button></div>`;
   }
   // Rut depth vs. passes, rut growing downward as the machine plots it. Optional water temperature strip below.
   function rutSVG(p, opt = {}) {
@@ -1488,14 +1563,15 @@
     { const u = new Set(usedMixes().map((m) => m.id)); S.mixes = S.mixes.filter((m) => u.has(m.id)); }
     S.preview = null;
     S.run = null;  // results no longer match the files
-    if (!specimens().length && S.step > 2) S.step = 2;
+    if (!specimens().length && (S.step === 3 || S.step === 4)) S.step = 2;
+    if (!S.run && S.step === 4) S.step = 2;
     forgetIds = ids.slice(); flushForget._t = setTimeout(flushForget, 9500);
     toast(gone.length === 1 ? `Removed ${gone[0].name}` : `Removed ${gone.length} files`, false, { label: "Undo", fn: () => {
       clearTimeout(flushForget._t); forgetIds = [];
       Object.assign(S, snap); S.preview = null; render(); if (S.step === 3) refreshPreview();
     } });
     render(); if (S.step === 3 && S.files.length) refreshPreview();
-    if (isHW() && S.files.length) hwRefresh().then(() => { if (!specimens().length && S.step > 2) S.step = 2; render(); });
+    if (isHW() && S.files.length) hwRefresh().then(() => { if (!specimens().length && (S.step === 3 || S.step === 4)) S.step = 2; render(); });
   }
   function toB64(file) {
     return new Promise((res, rej) => {
@@ -1614,11 +1690,19 @@
       for (const m of usedMixes()) got.push([m, await API("run", { test: S.test, settings: S.settings, files: inMix(m).map(filePayload) })]);
       if (own !== session) { API("forget", { runs: got.map(([, r]) => r.run) }).catch(() => {}); return; }
       if (old.length) API("forget", { runs: old }).catch(() => {});
-      S.mixRuns = {}; got.forEach(([m, r]) => (S.mixRuns[m.id] = { run: r, manual: {}, reasons: {}, outlier: false, curveSel: "all", profSel: null }));
+      S.mixRuns = {}; got.forEach(([m, r]) => (S.mixRuns[m.id] = { uid: Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 6), run: r, manual: {}, reasons: {}, outlier: false, curveSel: "all", profSel: null }));
       S.run = null; S.exported = false;
       showMix((got.find(([m]) => m.id === S.mixSel) || got[0])[0].id);
       S.busy = false; S.step = 4; S.seen = 4; render(); if (!frozen) window.scrollTo(0, 0);
     } catch (e) { API("forget", { runs: got.map(([, r]) => r.run) }).catch(() => {}); if (own !== session) return; S.busy = false; render(); toast(e.message, true); }
+  }
+  function saveFile(r, type) {
+    const bin = atob(r.b64), u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([u8], { type }));
+    const a = document.createElement("a"); a.href = url; a.download = r.name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    toast("Saved " + r.name);
   }
   async function doExport(one) {
     const views = mixViews().filter((v) => (!one || v.mix.id === S.mixSel) && v.run.replicates.some((r) => !r.error));
@@ -1627,14 +1711,9 @@
     try {
       const r = await API("export", {
         options: S.exp,
-        mixes: views.map((v) => { const { inc, why } = included(v); return { run: v.run.run, included: inc, reasons: why, batch: { ...batchOf(v.mix), temp: S.temp, temp_unit: S.tempUnit } }; }),
+        mixes: views.map((v) => { const { inc, why } = included(v); return { run: v.run.run, included: inc, reasons: why, uid: v.uid, readings: v.run.replicates.map((q) => S.dims[q.id] || null), batch: { ...batchOf(v.mix), temp: S.temp, temp_unit: S.tempUnit } }; }),
       });
-      const bin = atob(r.b64), u8 = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-      const url = URL.createObjectURL(new Blob([u8], { type: "application/zip" }));
-      const a = document.createElement("a"); a.href = url; a.download = r.name; document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      toast("Saved " + r.name); S.exported = true;
+      saveFile(r, "application/zip"); S.exported = true;
     } catch (e) { toast(e.message, true); }
     S.busy = false; render();
   }
@@ -1731,7 +1810,10 @@
     else if (a === "efmt") { S.exp.format = t.dataset.v; render(); }
     else if (a === "export") doExport();
     else if (a === "export1") doExport(true);
-    else if (a === "showmix") { const y = t.closest(".mixtabs") ? scrollY : 0; showMix(t.dataset.id); render(); scrollTo(0, y); }
+    else if (a === "cmpexport") exportCompare();
+    else if (a === "cmptest") { S.cmpTest = t.dataset.t; render(); }
+    else if (a === "rmadded") { const was = S.added.slice(); S.added = S.added.filter((v) => v.uid !== t.dataset.uid); render(); toast("Removed from the comparison", false, { label: "Undo", fn: () => { S.added = was; render(); } }); }
+    else if (a === "showmix") { const y = t.closest(".mixtabs") ? scrollY : 0; showMix(t.dataset.id); S.step = 4; render(); scrollTo(0, y); }
     else if (a === "pickfile") { const id = t.dataset.id; S.picked = S.picked.includes(id) ? S.picked.filter((x) => x !== id) : [...S.picked, id]; render(); const n = [...app.querySelectorAll('[data-act="pickfile"]')].find((x) => x.dataset.id === id); if (n) n.focus({ preventScroll: true }); }
     else if (a === "unpick") { S.picked = []; render(); }
     else if (a === "moveto") moveTo(S.picked.slice(), t.dataset.id);
@@ -1785,7 +1867,11 @@
       else { const v = parseFloat(t.value.replace(",", ".")); if (isFinite(v) && (v > 0 || (v >= 0 && !isHW()))) S.settings[k] = v; else { toast(isHW() ? "Enter a number." : "Enter a load in kN.", true); } }
       render(); refreshPreview();
       if (["start_load", "end_load", "tare", "temp_set"].includes(k)) runChecks().then(() => render());
-    } else if (t.id === "fileinput") { await addFiles(t.files); t.value = ""; }
+    } else if (a === "cmpref") { S.cmpRef = t.value; render(); }
+    else if (a === "cmpkey") { S.cmpKey = t.value; render(); }
+    else if (t.dataset.cmpname) render();
+    else if (t.id === "cmpinput") { const l = [...t.files]; t.value = ""; await addResults(l); }
+    else if (t.id === "fileinput") { await addFiles(t.files); t.value = ""; }
     else if (t.dataset.dim || t.dataset.av || t.dataset.lig || t.dataset.label || t.dataset.ext) { render(); refreshPreview(50); }
     else if (t.dataset.peak) { const g = app.querySelector(".guide"); if (g) g.outerHTML = guide(); }  // no full render, so a click on the unit buttons still lands
   });
@@ -1808,6 +1894,7 @@
       return;
     }
     if (t.dataset.batch) { S.batch[t.dataset.batch] = t.value; return; }
+    if (t.dataset.cmpname) { const v = cmpAll().find((x) => x.uid === t.dataset.cmpname); if (v) v.mix.name = t.value; return; }
     if (t.dataset.mixname) { const m = S.mixes.find((x) => x.id === t.dataset.mixname); if (m) m.name = t.value; return; }
     if (t.dataset.mixinfo) { const m = S.mixes.find((x) => x.id === t.dataset.mixinfo); if (m) m[t.dataset.k] = t.value; return; }
     if (t.dataset.label) { S.labels[t.dataset.label] = t.value; return; }
@@ -1854,9 +1941,9 @@
   app.addEventListener("drop", (e) => { const m = mixTarget(e); if (!m) return; e.preventDefault(); const ids = dragIds; dragIds = null; moveTo(ids, m.dataset.mix); });
   app.addEventListener("dragend", () => { dragIds = null; unmark(); app.querySelectorAll(".mchip.moving").forEach((x) => x.classList.remove("moving")); const box = document.getElementById("mixcard"); if (box) box.classList.remove("dragging"); });
   // drop files from the computer
-  app.addEventListener("dragover", (e) => { const d = !dragIds && e.target.closest("#drop"); if (d) { e.preventDefault(); d.classList.add("over"); } });
-  app.addEventListener("dragleave", (e) => { const d = e.target.closest("#drop"); if (d) d.classList.remove("over"); });
-  app.addEventListener("drop", (e) => { const d = e.target.closest("#drop"); if (d && e.dataTransfer.files.length) { e.preventDefault(); d.classList.remove("over"); addFiles(e.dataTransfer.files); } });
+  app.addEventListener("dragover", (e) => { const d = !dragIds && e.target.closest("#drop,#cmpdrop"); if (d) { e.preventDefault(); d.classList.add("over"); } });
+  app.addEventListener("dragleave", (e) => { const d = e.target.closest("#drop,#cmpdrop"); if (d) d.classList.remove("over"); });
+  app.addEventListener("drop", (e) => { const d = e.target.closest("#drop,#cmpdrop"); if (d && e.dataTransfer.files.length) { e.preventDefault(); d.classList.remove("over"); (d.id === "cmpdrop" ? addResults : addFiles)(e.dataTransfer.files); } });
 
   /* ------------------------------------------------------------ boot */
   /* ------------------------------------------------------------ walkthrough */
@@ -1871,7 +1958,7 @@
       step: 1, seen: 1, domain: "service", test: "ifit", temp: "25.0", tempUnit: "C", files: [], active: null, confirmed: {}, checks: {}, previewFile: null,
       settings: defaultsFor("ifit"), dimMode: "avg", dims: {}, labels: {}, cond: {}, typed: [], batch: { project: "", mix: "", date: S.batch.date, vma: "", nmas: "", binder: "", pg: "" },
       preview: null, previewBusy: false, run: null, manual: {}, reasons: {}, outlier: false, curveSel: "all", exp: { format: "xlsx", include_excluded: true },
-      no: 1, nextNo: 2, exported: false, batches: [], wheels: [], hw: {}, showTemp: false, showHold: false, profSel: null, fileErrors: [], example: null, ...NO_MIXES(),
+      no: 1, nextNo: 2, exported: false, batches: [], wheels: [], hw: {}, showTemp: false, showHold: false, profSel: null, fileErrors: [], example: null, uid: null, added: [], ...NO_MIXES(),
     });
     const at = (n) => { S.step = n; S.seen = Math.max(S.seen, n); render(); };
     const confirmAll = (v) => groups().forEach(([sig]) => (S.confirmed[sig] = v));

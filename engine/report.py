@@ -800,10 +800,11 @@ def _method_text(test, st):
 
 
 # ---------------------------------------------------------------- zip
-def build_zip(run, body):
+def build_zip(run, body, files=None):
+    """files: the loaded test files. When given, the results file with the original data is added."""
     if run["test"] == "hwtt":
         import hwtt_report
-        return hwtt_report.build_zip(run, body)
+        return hwtt_report.build_zip(run, body, files)
     spec = specs.TESTS[run["test"]]
     reps = run["reps"]
     batch = body.get("batch") or {}
@@ -831,15 +832,9 @@ def build_zip(run, body):
                 z.writestr(f"{base}_{lab}.xlsx", _replicate_xlsx(run, rep, batch, m, why))
         z.writestr(f"{base}_summary.xlsx", _summary_xlsx(run, batch, mask, reasons))
         z.writestr(f"{base}_summary.pdf", _pdf(run, batch, mask, reasons))
-        settings = {
-            "tool": f"Mix Test Analyzer v{VERSION}", "test": run["test"], "standard": _std_plain(spec, run["settings"]),
-            "batch": batch, "settings": {k: v for k, v in run["settings"].items()},
-            "replicates": [{"label": r["label"], "file": r["file"], "mapping": r["mapping"], "dimensions": r["res"]["dims"],
-                            "included": m, "reason": why,
-                            **({"subset": _group(r), "typed_peak": r["res"].get("peak_in")} if spec.get("grouped") else {})}
-                           for r, m, why in zip(reps, mask, reasons)],
-        }
-        z.writestr(f"{base}_settings.json", json.dumps(core.clean(settings), indent=2, ensure_ascii=False))
+        if files is not None:
+            import session
+            z.writestr(f"{base}_results.json", session.pack([(run, body)], files, VERSION))
     return zb.getvalue(), base + ".zip"
 
 
@@ -858,8 +853,10 @@ def _masks(run, item):
     return [bool(x) for x in (inc or [True] * len(reps))], list(why or [""] * len(reps))
 
 
-def batch_xlsx(items):
-    """One workbook for every mix: a row per mix, then a row per specimen. items: [(run, item)]."""
+def batch_xlsx(items, compare=None):
+    """One workbook for every mix: a row per mix, then a row per specimen. items: [(run, item)].
+
+    compare: position of the reference mix. Adds where each mix comes from and its difference from the reference."""
     from openpyxl import Workbook
     from openpyxl.chart import BarChart, Reference
     from openpyxl.styles import Alignment, Font
@@ -886,6 +883,10 @@ def batch_xlsx(items):
         for o in main:
             head += [_plain(o["label"]) + unit(o), f"{o['key']} SD", f"{o['key']} COV (%)"]
             fmts += [nf(o), nf(o), "0.0"]
+    if compare is not None:
+        ref = min(max(int(compare), 0), len(items) - 1)
+        head += [f"{'TSR' if grouped else index['key']} vs. {(items[ref][1].get('batch') or {}).get('mix') or 'reference'} (%)", "Temperature", "Data mode", "Standard", "Source"]
+        fmts += ["+0.0;-0.0;0.0", None, None, None, None]
     head += [l for _, l in info]
     fmts += [None] * len(info)
     ws.append(head)
@@ -910,6 +911,10 @@ def batch_xlsx(items):
             for o in main:
                 s = core.stats([r["res"]["outputs"].get(o["key"]) for r, m in zip(run["reps"], mask) if m])
                 row += [_num(s["mean"]), _num(s["sd"]), _num(s["cov"])]
+        if compare is not None:
+            st = run["settings"]
+            row += [None, f"{b.get('temp')} °{b.get('temp_unit', 'C')}" if b.get("temp") else None, {"fitted": "Fitted", "raw": "Raw"}.get(st.get("mode")) if not wheel else None,
+                    "AASHTO T 324-23" if wheel else _std_plain(spec, st), it.get("source")]
         ws.append(row + [b.get(k) or None for k, _ in info])
         for rep, m, w in zip(run["reps"], mask, why):
             d = rep["res"].get("dims") or rep.get("dims") or {}
@@ -918,6 +923,15 @@ def batch_xlsx(items):
                       + [_num(d.get(x["key"])) for x in ext if x["key"] != "av"]
                       + [_num(rep["res"]["outputs"].get(o["key"])) for o in outs]
                       + [" | ".join(_plain(w_) for w_ in rep["res"]["warnings"])])
+    col = 4 if grouped else head.index(_plain(index["label"]) + unit(index)) + 1
+    if compare is not None:
+        at = next(k for k, h in enumerate(head, 1) if " vs. " in str(h))
+        base = ws.cell(ref + 2, col).value
+        same = len({r["settings"].get("tsr_std") for r, _ in items}) == 1  # TSR is a ratio in T 283 and a percent in D4867
+        for r_ in range(2, ws.max_row + 1):
+            v = ws.cell(r_, col).value
+            if same and isinstance(v, (int, float)) and base:
+                ws.cell(r_, at).value = 100 * (v / base - 1)
     for row in ws.iter_rows(min_row=2):
         for c, f in zip(row, fmts):
             if f:
@@ -936,7 +950,6 @@ def batch_xlsx(items):
         sh.column_dimensions["A"].width = max(14, min(40, 2 + max(len(str(c.value or "")) for c in sh["A"])))
     wr.column_dimensions["B"].width = wr.column_dimensions["C"].width = 22
     if len(items) > 1:
-        col = 4 if grouped else head.index(_plain(index["label"]) + unit(index)) + 1
         ch = BarChart()
         ch.type, ch.style, ch.legend = "bar", 10, None
         ch.title = f"{head[col - 1]} by mix"
@@ -948,6 +961,10 @@ def batch_xlsx(items):
         ch.y_axis.scaling.min = 0
         ch.width, ch.height = 18, max(6, 2.5 + 0.8 * len(items))
         ws.add_chart(ch, f"A{len(items) + 4}")
+    if compare is not None:  # the mixes can have different settings, listed on the first sheet
+        bio = io.BytesIO()
+        wb.save(bio)
+        return bio.getvalue()
     w3 = wb.create_sheet("Settings")
     if wheel:
         import hwtt_report
@@ -965,14 +982,16 @@ def batch_xlsx(items):
     return bio.getvalue()
 
 
-def build_mixes_zip(items, options):
-    """A folder per mix with its own report, plus one workbook for all of them."""
+def build_mixes_zip(items, options, files=None):
+    """A folder per mix with its own report, plus one workbook and one results file for all of them."""
+    import session
     b0 = items[0][1].get("batch") or {}
     test = _slug(specs.TESTS[items[0][0]["test"]]["name"], items[0][0]["test"])
     base = f"{_slug(b0.get('project'), 'Project')}_{test}"
     zb, used = io.BytesIO(), set()
     with zipfile.ZipFile(zb, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(f"{base}_all-mixes.xlsx", batch_xlsx(items))
+        z.writestr(f"{base}_results.json", session.pack(items, files or {}, VERSION))
         for run, it in items:
             data, _ = build_zip(run, {**it, "options": options})
             name = folder = _slug((it.get("batch") or {}).get("mix"), "Mix")

@@ -41,7 +41,10 @@ N<sub>flex</sub> follows Yin et al. (2018). The two draft methods may change bef
    - one Excel workbook per replicate (summary, processed data with a chart, fit details),
    - a summary workbook,
    - a PDF report (summary page, one page per replicate, methods and references),
-   - a settings JSON.
+   - a results file (`_results.json`) with the results, dimensions, settings and the original test files.
+
+   Several mixes in one download share one results file and one workbook, with a folder per mix.
+5. **Compare.** See mixes side by side, one test at a time. Lists the mixes of this session and any you add from earlier downloads (the zip or its `_results.json`). Pick a reference mix and download the comparison as a workbook.
 
 Checks only warn. They never block a run. Anything changed from the standard is flagged in the report.
 

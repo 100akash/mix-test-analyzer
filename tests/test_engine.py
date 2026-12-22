@@ -411,7 +411,7 @@ def test_tsr_export():
     wb = load_workbook(io.BytesIO(z.read(next(n for n in names if n.endswith("_summary.xlsx")))))
     assert wb.sheetnames[0] == "TSR"
     s = json.loads(z.read(next(n for n in names if n.endswith(".json"))))
-    assert [x["included"] for x in s["replicates"]] == [False] + [True] * 6
+    assert [x["included"] for x in s["mixes"][0]["specimens"]] == [False] + [True] * 6
 
 
 # ---------------------------------------------------------------- HWTT
@@ -517,7 +517,7 @@ def test_export_several_mixes():
     e = call("export", {"mixes": items, "options": {"format": "csv"}})
     z = zipfile.ZipFile(io.BytesIO(base64.b64decode(e["b64"])))
     names = z.namelist()
-    assert {n.split("/")[0] for n in names} == {"P_DONUT_all-mixes.xlsx", "MixA", "MixA-2", "SMA12.5"}  # two mixes may share a name
+    assert {n.split("/")[0] for n in names} == {"P_DONUT_all-mixes.xlsx", "P_DONUT_results.json", "MixA", "MixA-2", "SMA12.5"}  # two mixes may share a name
     assert sum(n.endswith("_summary.pdf") for n in names) == 3
     wb = load_workbook(io.BytesIO(z.read("P_DONUT_all-mixes.xlsx")))
     assert wb.sheetnames == ["Mixes", "Specimens", "Settings"]
@@ -528,3 +528,46 @@ def test_export_several_mixes():
     assert wb["Specimens"].max_row == 13 and wb["Specimens"]["D2"].value == "Excluded" and wb["Specimens"]["E2"].value == "by hand"
     one = call("export", {"mixes": items[:1], "options": {"format": "csv"}})
     assert one["name"] == "P_DONUT_MixA.zip"
+
+
+def test_results_file_round_trip():
+    import gzip
+    from openpyxl import load_workbook
+    for test, mixes in (("donut", ("MixA", "MixB")), ("tsr", ("MixA",)), ("hwtt", ("MixA", "MixB"))):
+        items, runs, src = [], [], {}
+        for k, mix in enumerate(mixes):
+            if test == "hwtt":
+                r = _hwtt_run(mix)[2]
+            else:
+                loaded = parse(test, mix)
+                r = call("run", {"test": test, "settings": {}, "files": _tsr_payload(loaded) if test == "tsr" else payload(loaded)})
+            n = len(r["replicates"])
+            items.append({"run": r["run"], "uid": f"u{k}", "included": [i != 1 for i in range(n)], "reasons": ["by hand" if i == 1 else "" for i in range(n)],
+                          "readings": [{"t": {"vals": ["62", "61"], "ok": True}}] * n, "batch": {"project": "P", "mix": mix, "temp": "25.0", "temp_unit": "C", "pg": "76-22"}})
+            runs.append(r)
+        e = call("export", {"mixes": items, "options": {"format": "csv"}})
+        raw = base64.b64decode(e["b64"])
+        z = zipfile.ZipFile(io.BytesIO(raw))
+        js = [n for n in z.namelist() if n.endswith(".json")]
+        assert len(js) == 1 and js[0].endswith("_results.json")
+        d = json.loads(z.read(js[0]))
+        for f in d["files"]:  # the original files, byte for byte
+            with open(os.path.join(ROOT, "examples", f["name"]), "rb") as fh:
+                assert gzip.decompress(base64.b64decode(f["gzip_base64"])) == fh.read()
+        assert all(s["data"] is not None and s["readings"] for m in d["mixes"] for s in m["specimens"])
+        both = call("open_results", {"files": [{"name": "a.zip", "b64": e["b64"]}, {"name": "a.json", "b64": base64.b64encode(z.read(js[0])).decode()}]})["files"]
+        assert both[0]["mixes"] == both[1]["mixes"] and both[0]["has_files"]
+        for m, r in zip(both[0]["mixes"], runs):
+            assert [s["included"] for s in m["specimens"]] == [i != 1 for i in range(len(r["replicates"]))] and m["specimens"][1]["reason"] == "by hand"
+            for s, q in zip(m["specimens"], r["replicates"]):
+                for key, v in s["outputs"].items():
+                    assert v == q["outputs"].get(key), (test, key)
+        m = both[0]["mixes"][0]
+        x = call("compare_export", {"test": test, "reference": 1, "mixes": [
+            {**items[0], "source": "This session"},
+            {"settings": m["settings"], "specimens": m["specimens"], "included": items[0]["included"], "reasons": items[0]["reasons"], "batch": {**m["details"], "mix": "Old"}, "source": "a.zip"}]})
+        rows = list(load_workbook(io.BytesIO(base64.b64decode(x["b64"])))["Mixes"].iter_rows(values_only=True))
+        at = next(i for i, h in enumerate(rows[0]) if " vs. Old" in h)
+        assert rows[1][1:at] == rows[2][1:at] and rows[1][at] == 0  # the same mix gives the same row either way
+    bad = call("open_results", {"files": [{"name": n, "b64": base64.b64encode(t).decode()} for n, t in (("x.json", b"hi"), ("old.json", b'{"tool": "Mix Test Analyzer v0.4"}'), ("y.zip", b"PK\x03\x04"))]})["files"]
+    assert all(f["error"] for f in bad) and "older version" in bad[1]["error"]
