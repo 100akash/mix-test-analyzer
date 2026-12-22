@@ -284,9 +284,7 @@
   }
   const footer = () => "";  // the footer is static in index.html
   let pressing = false, waiting = false;
-  let frozen = false;  // the walkthrough holds the page still while it prepares the next step
   function render() {
-    if (frozen) return;
     if (pressing) { waiting = true; return; }  // a redraw between press and release would lose the click
     waiting = false;
     renderSteps();
@@ -327,7 +325,7 @@
     const cards = order.map((k) => {
       const t = S.specs[k], cur = k === S.test;
       const outs = [...new Set(t.outputs.filter((o) => o.main).map((o) => o.label))].join(", ");
-      return `<article class="tcard" data-act="pick" data-k="${k}" ${cur && (S.seen || 1) > 1 || cur && window.Tour && Tour.active() ? 'aria-current="true"' : ""}>
+      return `<article class="tcard" data-act="pick" data-k="${k}" ${cur && (S.seen || 1) > 1 ? 'aria-current="true"' : ""}>
         ${cur && (S.seen || 1) > 1 ? '<span class="tag">Selected</span>' : ""}
         <div class="art">${ART[k] || ""}</div>
         <h3>${esc(t.name)}</h3>
@@ -792,7 +790,7 @@
         <button class="btn small" data-act="paste">Paste from Excel</button>${specimens().every((f) => dimsReady(f.id)) ? "" : '<button class="btn soft small" data-act="acceptall">Accept all defaults</button>'}</div>
       <div class="tblwrap"><table class="tbl${sp.grouped ? " wide" : ""}"><thead><tr><th>Specimen</th>${head}</tr></thead><tbody>${rows}</tbody></table></div>
       ${sp.grouped ? `<p class="small muted">Air voids, saturation, swell and damage are optional. They go into the report. Air voids outside 7.0 ± 0.5% and saturation after partial saturation outside 70 to 80% are flagged, not removed. Visual damage uses the 0 to 5 scale.</p>` : ""}
-      <p class="small muted">${isHW() ? "" : "Grey values are nominals. Type a value or accept the default for each specimen. "}${esc(sp.dims_note)}${sp.dims.some((d) => d.derived) ? " Ligament fills from r − a unless you measured it." : ""}${S.dimMode === "ind" ? " Individual readings are averaged." : ""}</p>
+      <p class="small muted">${isHW() ? "" : "Grey values are nominals. Type a value or accept the default for each specimen. Tab, Enter and the arrow keys move between the boxes. "}${esc(sp.dims_note)}${sp.dims.some((d) => d.derived) ? " Ligament fills from r − a unless you measured it." : ""}${S.dimMode === "ind" ? " Individual readings are averaged." : ""}</p>
     </section>`;
   }
 
@@ -1554,7 +1552,7 @@
       if (arr.length > 1) { toast("Add one results file on its own. To see several downloads together, use Compare.", true); return; }
       return restoreResults(back[0]);
     }
-    S.busy = true; if (!(window.Tour && Tour.active())) toast(`Reading ${arr.length} file${arr.length === 1 ? "" : "s"}…`);
+    S.busy = true; toast(`Reading ${arr.length} file${arr.length === 1 ? "" : "s"}…`);
     const payload = await Promise.all(arr.map(async (f) => ({ name: f.name, b64: await toB64(f) })));
     try {
       const r = await API("parse", { files: payload, test: S.test }, { xlsx: arr.some((f) => /\.xls[xm]$/i.test(f.name)) });
@@ -1677,8 +1675,8 @@
   }
   // Two mixes per test. SCB and IDT sets are synthetic (tools/make_examples.py).
   const EXAMPLES = { hwtt: [["Mix A", 4, "", 64, ["L.txt", "L.log", "R.txt", "R.log"]], ["Mix B", 4, "", 64, ["L.txt", "L.log", "R.txt", "R.log"]]], tsr: [["Mix A", 6, "csv", 25, ["D1", "D2", "D3", "C1", "C2", "C3"]]], ifit: [["Mix A", 4], ["Mix B", 4]], idealct: [["Mix A", 4], ["Mix B", 4]], donut: [["Mix A", 4], ["Mix B", 4]], sltscb: [["Mix A", 4], ["Mix B", 4]], dct: [["Mix A", 3], ["Mix B", 4, "txt"]], scb: [["Mix A", 3, "csv", -24], ["Mix B", 3, "csv", -24]], idt: [["Mix A", 3, "csv", -24], ["Mix B", 3, "csv", -24]] };
-  async function loadExamples(count) {
-    const own = session, sets = EXAMPLES[S.test].slice(0, count || undefined);
+  async function loadExamples() {
+    const own = session, sets = EXAMPLES[S.test];
     const want = sets.flatMap(([mix, n, ext = "csv", , ids]) => (ids || Array.from({ length: n }, (_, i) => `R${i + 1}`))  // TSR names: D dry, C conditioned
       .map((x) => ({ mix, x, cond: !!ids && x[0] === "C", name: `${S.test}_${mix.replace(/\s+/g, "")}_${x}` + (/\./.test(x) ? "" : "." + ext) })));
     try {
@@ -1787,7 +1785,7 @@
       S.mixRuns = {}; got.forEach(([m, r]) => (S.mixRuns[m.id] = { uid: Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 6), run: r, manual: Object.fromEntries(r.replicates.filter((q) => (S.keepOut || {})[q.id]).map((q) => [q.id, false])), reasons: Object.fromEntries(r.replicates.filter((q) => (S.keepOut || {})[q.id]).map((q) => [q.id, S.keepOut[q.id]])), outlier: false, curveSel: "all", profSel: null }));
       S.run = null; S.exported = false;
       showMix((got.find(([m]) => m.id === S.mixSel) || got[0])[0].id);
-      S.busy = false; S.step = 4; S.seen = 4; render(); if (!frozen) window.scrollTo(0, 0);
+      S.busy = false; S.step = 4; S.seen = 4; render(); window.scrollTo(0, 0);
     } catch (e) { API("forget", { runs: got.map(([, r]) => r.run) }).catch(() => {}); if (own !== session) return; S.busy = false; render(); toast(e.message, true); }
   }
   function saveFile(r, type) {
@@ -2041,49 +2039,22 @@
   app.addEventListener("drop", (e) => { const d = e.target.closest("#drop,#cmpdrop"); if (d && e.dataTransfer.files.length) { e.preventDefault(); d.classList.remove("over"); (d.id === "cmpdrop" ? addResults : addFiles)(e.dataTransfer.files); } });
 
   /* ------------------------------------------------------------ boot */
-  /* ------------------------------------------------------------ walkthrough */
-  // Runs on a separate, empty session with the I-FIT example files. The user's own work is put back at the end.
-  const TOUR_KEY = "mta.guide";
-  function startTour() {
-    if (!window.Tour || !S.specs || Tour.active()) return;
-    if (S.busy) { toast("Wait for the current step to finish, then open the guide."); return; }
-    const kept = { ...S }, y = scrollY;
-    session++;
-    Object.assign(S, {
-      step: 1, seen: 1, domain: "service", test: "ifit", temp: "25.0", tempUnit: "C", files: [], active: null, confirmed: {}, checks: {}, previewFile: null,
-      settings: defaultsFor("ifit"), dimMode: "avg", dims: {}, labels: {}, cond: {}, typed: [], batch: { project: "", mix: "", date: S.batch.date, vma: "", nmas: "", binder: "", pg: "" },
-      preview: null, previewBusy: false, run: null, manual: {}, reasons: {}, outlier: false, curveSel: "all", exp: { format: "xlsx", include_excluded: true },
-      no: 1, nextNo: 2, exported: false, batches: [], wheels: [], hw: {}, showTemp: false, showHold: false, profSel: null, fileErrors: [], example: null, uid: null, added: [], ...NO_MIXES(),
-    });
-    const at = (n) => { S.step = n; S.seen = Math.max(S.seen, n); render(); };
-    const confirmAll = (v) => groups().forEach(([sig]) => (S.confirmed[sig] = v));
-    Tour.start([
-      { title: "Pick your test", text: "Click the test you ran. The upload page opens right away.", next: "Next: Files",
-        enter: () => at(1), target: () => app.querySelector('.tcard[aria-current="true"]') },
-      { title: "Add your files", text: "One file per specimen. Add several mixes at once and the tool sorts them. This tour uses one mix.", next: "Next: Columns", busy: "Loading four example files.",
-        enter: async () => { if (!S.files.length) { await loadExamples(1); if (!S.files.length) throw new Error("The example files did not load. Check your connection and try again."); } confirmAll(false); at(2); },
-        target: () => document.getElementById("drop") && document.getElementById("drop").closest(".card") },
-      { title: "Check the columns", text: "These are the first rows of the file. If the curve looks like your test, confirm.", next: "Next: Process",
-        enter: () => at(2), target: () => document.getElementById("mapcard") },
-      { title: "Enter the dimensions", text: "Type them, or accept the defaults. Then run the analysis.", next: "Next: Results",
-        enter: () => { confirmAll(true); S.dims = {}; S.run = null; at(3); refreshPreview(50); }, target: () => document.getElementById("dimcard") },
-      { title: "Read your results", text: "Averages are on top. Every specimen and the report are below.", next: "Use my files", busy: "Running the analysis. The first run takes a few seconds.",
-        enter: async () => { specimens().forEach((f) => acceptDefaults(f.id)); if (!S.run) await doRun(); if (!S.run) throw new Error("The example did not run. Reload the page and try again."); at(4); },
-        target: () => app.querySelector(".tiles") },
-    ], {
-      hold: (on, quiet) => { frozen = on; if (!on && !quiet) render(); },
-      onEnd: () => {
-        Tour.mark(TOUR_KEY); session++;
-        clearTimeout(pvTimer); refreshPreview.t = (refreshPreview.t || 0) + 1;
-        const ids = S.files.map((f) => f.id), runs = runIds();
-        if (ids.length) API("forget", { ids, runs }).catch(() => {});
-        Object.keys(S).forEach((k) => { if (!(k in kept)) delete S[k]; });
-        Object.assign(S, kept); document.getElementById("toast").className = "toast";
-        render(); scrollTo(0, y); if (S.step === 3) refreshPreview();
-      },
-    });
+  /* ------------------------------------------------------------ quick guide */
+  // Pictures only (web/guide), so it opens at once, also while the calculation engine is still loading.
+  const GUIDE = [
+    { title: "Pick your test", text: "Set the temperature, then click the test you ran. The upload page opens right away.", alt: "Test cards, with the DONUT card framed" },
+    { title: "Add your files", text: "Drop one file per specimen, for one mix or several. The tool sorts them into mixes. Drag a file to move it.", alt: "Eight files sorted into two mixes" },
+    { title: "Check the columns", text: "These are the first rows of your file. If the curve looks like your test, confirm.", alt: "First rows of a file with a picker on each column, next to the curve" },
+    { title: "Enter the dimensions", text: "Type them, or accept the defaults. Then run the analysis.", alt: "Table of specimen dimensions" },
+    { title: "Read your results", text: "Each mix has its own averages and its own report. Keep the download: it brings everything back later.", alt: "Averages of one mix" },
+    { title: "Compare mixes", text: "See mixes side by side, also from earlier downloads. Pick a reference and a color for each.", alt: "Table and chart comparing two mixes" },
+  ];
+  const openGuide = () => window.Guide && Guide.open(GUIDE, { key: "mta.guide", label: "Quick guide", done: "Start" });
+  document.getElementById("guidebtn").addEventListener("click", openGuide);
+  if (window.Guide) {
+    if (/[?&]guide=1/.test(location.search) || !Guide.seen("mta.guide")) openGuide();
+    else addEventListener("load", () => setTimeout(() => Guide.preload(GUIDE.length), 2500));
   }
-  document.getElementById("guidebtn").addEventListener("click", startTour);
 
   (async function boot() {
     try {
@@ -2096,7 +2067,6 @@
       S.specs = r.tests; S.order = r.order; S.soon = r.soon || {}; S.short = r.short || {}; S.tsrExtras = r.tsr_extras || []; S.tsrCond = r.tsr_cond || {};
       S.settings = defaultsFor(S.test);
       render();
-      if (window.Tour && (/[?&]guide=1/.test(location.search) || !Tour.seen(TOUR_KEY))) startTour();
     } catch (e) {
       app.innerHTML = `<div class="boot"><h1>Mix Test Analyzer</h1><p class="err">${esc(e.message)}</p><p>Reload the page to try again.</p></div>`;
     }
