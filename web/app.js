@@ -19,7 +19,8 @@
     run: null, manual: {}, reasons: {}, outlier: false, curveSel: "all",
     exp: { format: "xlsx", include_excluded: true }, busy: false,
     no: 1, nextNo: 2, exported: false, batches: [],  // batches: earlier batches kept for comparison this session
-    wheels: [], hw: {}, showTemp: false, profSel: null,  // HWTT: files grouped into wheels, and upload checks per wheel
+    wheels: [], hw: {}, showHold: false,  // column step: rows before the test unfolded
+    showTemp: false, profSel: null,  // HWTT: files grouped into wheels, and upload checks per wheel
   };
   const spec = () => S.specs[S.test];
   const isTSR = (t = S.test) => !!(S.specs && S.specs[t] && S.specs[t].grouped);
@@ -44,7 +45,6 @@
     zero: "Displacement starts at zero where the load first reaches the start load, so seating slack is not counted.",
     trim: "Data before the load reaches the start value, and after it drops below the end value, are left out. The defaults follow the standard.",
     poisson: "Fixed uses 0.35 for every specimen. From secant stiffness estimates it for each specimen from its stiffness, using Yin et al. (2018).",
-    role: "Tell the tool what each column holds. It guesses from the header and values. Check that time, load and displacement are right.",
     rate: "The measured displacement rate compared with the rate the standard requires. Green is within tolerance.",
   };
   const fmt = (v, dp = 2) => (fin(v) ? (Math.abs(v) >= 1e5 ? v.toExponential(2).replace("e+", "e") : v.toFixed(dp)) : "–");
@@ -133,16 +133,16 @@
       if (isHW()) {
         const err = S.wheels.filter((w) => S.hw[w.curve] && S.hw[w.curve].error).length;
         if (!S.files.length) { txt = "Add the files for each wheel, or load the example files to try the tool."; btn = `<button class="btn small" data-act="examples">Load example files</button>`; }
-        else if (open >= 0) { txt = `Check the columns of the table file and confirm them.`; btn = `<button class="btn primary small" data-act="gconfirm" data-sig="${esc(gs[open][0])}">Show mapping</button>`; }
-        else if (err) { txt = `${err} wheel${err === 1 ? "" : "s"} could not be read. Remove ${err === 1 ? "it" : "them"} or fix the mapping.`; }
+        else if (open >= 0) { txt = `Check the columns of the table file and confirm them.`; btn = `<button class="btn primary small" data-act="gconfirm" data-sig="${esc(gs[open][0])}">Show columns</button>`; }
+        else if (err) { txt = `${err} wheel${err === 1 ? "" : "s"} could not be read. Remove ${err === 1 ? "it" : "them"} or fix the columns.`; }
         else { txt = `${S.wheels.length} wheel${S.wheels.length === 1 ? "" : "s"} read. Continue to processing.`; btn = `<button class="btn primary small" data-go="3">Continue to processing</button>`; }
         return `<div class="guide"><span class="pill">Next</span><span class="gt">${txt}</span>${btn}</div>`;
       }
       if (!S.files.length && !(isTSR() && S.typed.length)) { txt = isTSR() ? "Add one file per specimen, or type peak loads below. Then tick Conditioned for each conditioned specimen." : EXAMPLES[S.test] ? "Add one file per replicate, or load the example files to try the tool." : "Add one file per replicate."; btn = EXAMPLES[S.test] ? `<button class="btn small" data-act="examples">Load example files</button>` : ""; }
-      else if (open >= 0) { txt = `Check the column mapping for Format ${String.fromCharCode(65 + open)} and confirm it.`; btn = `<button class="btn primary small" data-act="gconfirm" data-sig="${esc(gs[open][0])}">Show mapping</button>`; }
+      else if (open >= 0) { txt = gs.length > 1 ? `Check the columns of Format ${String.fromCharCode(65 + open)} and confirm them.` : "Check the columns and confirm them."; btn = `<button class="btn primary small" data-act="gconfirm" data-sig="${esc(gs[open][0])}">Show columns</button>`; }
       else if (isTSR() && !canGo(3)) { txt = "Type a peak load for each typed specimen, or remove the empty rows."; }
       else if (few) { txt = `${sc.dry} dry and ${sc.cond} conditioned. Both standards ask for at least ${spec().min_reps} in each subset. Tick Conditioned for each conditioned specimen.`; btn = `<button class="btn small" data-go="3">Continue anyway</button>`; }
-      else { txt = bad ? `Mapping confirmed. ${bad} file${bad === 1 ? " has" : "s have"} a warning in Loading checks. You can still continue.` : isTSR() ? `${sc.dry} dry and ${sc.cond} conditioned specimens. Mapping confirmed. Continue to processing.` : "Mapping confirmed and loading checks pass. Continue to processing."; btn = `<button class="btn primary small" data-go="3">Continue to processing</button>`; }
+      else { txt = bad ? `Columns confirmed. ${bad} file${bad === 1 ? " has" : "s have"} a warning in Loading checks. You can still continue.` : isTSR() ? `${sc.dry} dry and ${sc.cond} conditioned specimens. Columns confirmed. Continue to processing.` : "Columns confirmed and loading checks pass. Continue to processing."; btn = `<button class="btn primary small" data-go="3">Continue to processing</button>`; }
     } else if (S.step === 3) {
       const p = specimens().filter((f) => !dimsReady(f.id)).length;
       if (p) { txt = `Enter the dimensions or accept the defaults for ${p} specimen${p === 1 ? "" : "s"}.`; btn = `<button class="btn soft small" data-act="acceptall">Accept all defaults</button>`; }
@@ -281,10 +281,6 @@
     return [...g.entries()];
   }
   function allConfirmed() { return groups().every(([sig]) => S.confirmed[sig]); }
-  function groupNeedsReview(files) {
-    const f = files[0];
-    return f.notes.length > 0 || f.cols.some((c) => c.role !== "ignore" && c.unit_source !== "header") || missingRoles(f).length > 0;
-  }
   function missingRoles(f) {
     const roles = Object.values(f.cols).reduce((a, c) => (a[c.role] = 1, a), {});
     return spec().needs.filter((r) => !roles[r]);
@@ -300,7 +296,7 @@
         m.units_row ? "units row" : "no units row", fs[0].time_reset ? "time resets" : null, `${fs[0].header.length} columns`].filter(Boolean).join(" · ");
       return `<div class="group" role="button" tabindex="0" data-act="group" data-sig="${esc(sig)}" ${sig === S.active ? 'aria-current="true"' : ""}>
         <div class="row"><strong>Format ${String.fromCharCode(65 + i)}</strong><span class="small muted">${esc(desc)}</span><span class="spacer"></span>
-          ${ok ? '<span class="chip ok">✓ Mapping confirmed</span>' : '<span class="chip warn">Review mapping</span>'}</div>
+          ${ok ? '<span class="chip ok">✓ Columns confirmed</span>' : '<span class="chip warn">Check columns</span>'}</div>
         <div class="filelist">${fs.map((f) => `<span class="fchip">${esc(f.name)} <small>${f.rows} rows</small>${rmBtn(f)}</span>`).join("")}</div>
       </div>`;
     }).join("");
@@ -311,7 +307,7 @@
     const HW = isHW();
     return `<section class="stack"><h1>Upload test files</h1>
       <p class="lead">${HW ? "Add the files for each wheel. Machine result files are read directly. A profile log is matched to its wheel by its data. Any other table needs its columns confirmed once."
-        : "Add one file per replicate. The tool reads each file's columns, guesses time, load, LLD and CMOD, and asks you to confirm."}</p>${batchNote}</section>
+        : "Add one file per replicate. The tool finds time, load, LLD and CMOD in each file. You check them once per file format."}</p>${batchNote}</section>
       <div class="grid-side">
         <section class="card">
           <div class="drop" id="drop"><svg width="40" height="40" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M5 20h14" stroke="#13294B" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
@@ -331,21 +327,21 @@
           <p class="small muted">${sp.control_label} at ${fmtRate(sp.rate)} ${sp.rate_unit}. Target ${esc(rateTarget(sp))}. ${sp.min_hz ? `Sampling at least ${sp.min_hz} Hz.` : "Sampling is reported. The standards set no minimum."}</p>
           ${sp.tol_note ? `<p class="small muted">${esc(sp.tol_note)}</p>` : ""}${sp.tol_text ? `<p class="small muted">${esc(sp.tol_text)}</p>` : ""}
           ${sp.grouped ? `<p class="small muted">Map the deformation (LVDT) column as LLD for the rate check. Tick Conditioned for each moisture-conditioned specimen. Unticked specimens are the dry subset.</p>` : ""}
-          <p class="small muted">Units are read from the header or units row. When a file does not say, the tool guesses from the values and asks you to check.</p>
+          <p class="small muted">Units are read from the header or units row. When a file does not say, the tool works them out from the values and the loading rate, and marks the ones to check.</p>
         </section>`}
       </div>
       ${S.active && gs.find(([s]) => s === S.active) ? mappingCard(gs.find(([s]) => s === S.active)) : ""}
       ${S.files.length ? (HW ? hwChecksCard() : checksCard()) : ""}
       ${isTSR() ? typedCard() : ""}
       <div class="foot"><button class="btn" data-go="1">Back</button>
-        <span class="spacer"></span>${nReview ? `<span class="small warn">${nReview} file${nReview === 1 ? "" : "s"} need${nReview === 1 ? "s" : ""} the mapping confirmed</span>` : ""}${isTSR() && specimens().length ? (() => { const c = subsetCount(); return `<span class="small ${c.dry < sp.min_reps || c.cond < sp.min_reps ? "warn" : "muted"}">Dry ${c.dry} · Conditioned ${c.cond}</span>`; })() : ""}
+        <span class="spacer"></span>${nReview ? `<span class="small warn">${nReview} file${nReview === 1 ? "" : "s"} need${nReview === 1 ? "s" : ""} the columns confirmed</span>` : ""}${isTSR() && specimens().length ? (() => { const c = subsetCount(); return `<span class="small ${c.dry < sp.min_reps || c.cond < sp.min_reps ? "warn" : "muted"}">Dry ${c.dry} · Conditioned ${c.cond}</span>`; })() : ""}
         <button class="btn primary" data-go="3" ${canGo(3) ? "" : "disabled"}>Continue to processing</button></div>`;
   }
   const checkBad = (c) => [c.rate, c.hz, c.end].some((x) => x && x.ok === false);
   const UNIT_NAME = { in: "inches", mm: "mm", um: "µm", s: "seconds", ms: "ms", min: "minutes" };
   // The rate misses its target by exactly a unit factor: Offer the unit that fits.
-  function unitHints() {
-    return groups().map(([sig, fs]) => {
+  function unitHints(want) {
+    return groups().filter(([g]) => want(g)).map(([sig, fs]) => {
       // files with the same header share their units, so every one of them has to agree
       const hs = fs.map((f) => ((S.checks[f.id] || {}).rate || {}).hint), h = hs[0], f = fs[0];
       if (!h || !hs.every((x) => x && x.role === h.role && x.unit === h.unit)) return "";
@@ -357,33 +353,83 @@
     if (sp.tol_note || Math.abs(sp.rate_tol / sp.rate - 0.05) < 1e-9) return `${fmtRate(sp.rate)} ${sp.rate_unit} ± 5%`;
     return `${fmtRate(sp.rate)} ± ${+sp.rate_tol.toFixed(4)} ${sp.rate_unit}`;
   }
-  function mappingCard([sig, fs]) {
-    const f = fs[0], sp = spec();
-    const roles = isHW() ? ["passes", "rut", "temp", "ignore"] : ["time", "load", "load2", "lld", "lld2", "cmod", "ignore"];
-    const rows = f.cols.map((c) => {
-      const kind = unitKind(c.role);
-      const unitSel = kind ? `<select data-act="unit" data-i="${c.index}" aria-label="Unit for ${esc(c.name)}">${UNITS[kind].map(([v, l]) => `<option value="${v}" ${c.unit === v ? "selected" : ""}>${l}</option>`).join("")}</select>
-        ${c.unit_source === "guess" ? '<span class="chip warn" title="Guessed from the values">check</span>' : ""}` : '<span class="muted">–</span>';
-      const note = [];
-      if (c.role === "time" && f.time_reset) note.push(`Time restarts in this file. The test is read from row ${f.test_rows[0].toLocaleString()} to ${f.test_rows[1].toLocaleString()}, the part with the peak load.`);
-      if (c.role === "lld2") note.push("Averaged with LLD.");
-      if (c.role === "load2") note.push("Averaged with Load.");
-      if (/actuator|stroke|position|ram/i.test(c.name) && c.role === "lld") note.push("Machine stroke. Zeroed at the start load.");
-      return `<tr><td><strong>${esc(c.name)}</strong>${c.unit_text ? ` <span class="muted small">(${esc(c.unit_text)})</span>` : ""}</td>
-        <td>${unitSel}</td><td class="mono small">${c.first.map((v) => fmtSig(v, 5)).join(", ")}</td>
-        <td><select data-act="role" data-i="${c.index}" aria-label="Role for ${esc(c.name)}">${roles.map((r) => `<option value="${r}" ${c.role === r ? "selected" : ""}>${ROLE_LABEL[r]}</option>`).join("")}</select></td>
-        <td class="small muted mapnote">${note.join(" ")}</td></tr>`;
+  // Column step: the first rows of the file as a table, with a role and unit picker on each column.
+  const AUTO = (c) => c.unit_source === "guess" || c.unit_source === "rate";
+  const SHEET_ROLE = { ...ROLE_LABEL, load2: "Load 2", lld2: "LLD 2", ignore: "Not used", temp: "Water temp." };
+  const cellNum = (v) => (v == null ? "" : v === 0 ? "0" : Math.abs(v) < 1e-4 ? v.toExponential(1) : Number(v.toPrecision(4)).toString());
+  function sheetFile(fs) { return fs.find((f) => f.id === S.previewFile) || fs[0]; }
+  function sheetTable(f) {
+    const hw = isHW(), roles = hw ? ["passes", "rut", "temp", "ignore"] : ["load", "load2", "lld", "lld2", "cmod", "time", "ignore"];
+    const sh = (!hw && S.checks[f.id] && S.checks[f.id].sheet) || f.sheet || { n: f.rows, first: 1, last: f.rows, start: 1, head: [], before: [] };
+    // on a phone the columns in use come first, in reading order
+    const cols = innerWidth < 720 ? f.cols.slice().sort((a, b) => roles.indexOf(a.role) - roles.indexOf(b.role) || a.index - b.index) : f.cols;
+    const off = (c) => (c.role === "ignore" ? ' class="off"' : "");
+    const heads = cols.map((c) => {
+      const kind = unitKind(c.role), auto = AUTO(c), nm = kind && (UNITS[kind].find(([v]) => v === c.unit) || ["", c.unit || ""])[1];
+      const unit = kind ? `<select class="un${c.unit_source === "guess" ? " chk" : ""}" data-act="unit" data-i="${c.index}" aria-label="Unit of ${esc(c.name)}" title="${auto ? (c.unit_source === "rate" ? "Set automatically. The loading rate fits this unit." : "Set automatically from the values. Check it.") : "Unit"}">
+          ${hw ? "" : `<option value="auto" ${auto ? "selected" : ""}>${auto ? esc(nm) + " (auto)" : "Auto"}</option>`}
+          ${UNITS[kind].map(([v, l]) => `<option value="${v}" ${(!auto || hw) && c.unit === v ? "selected" : ""}>${l}</option>`).join("")}</select>` : "";
+      return `<th scope="col"><span class="pick${c.role === "ignore" ? " no" : ""}"><select class="ro" data-act="role" data-i="${c.index}" aria-label="What ${esc(c.name)} holds">${roles.map((x) => `<option value="${x}" ${c.role === x ? "selected" : ""}>${SHEET_ROLE[x]}</option>`).join("")}</select>${unit}</span></th>`;
     }).join("");
-    const miss = missingRoles(f);
-    const notes = [...f.notes];
-    if (isHW()) { if (!f.cols.some((c) => c.role === "temp")) notes.push("No temperature column. The water temperature will not be checked."); }
-    else if (!f.cols.some((c) => c.role === "cmod") && !sp.needs.includes("cmod")) notes.push(`No CMOD column found. ${sp.name} does not need one.`);
-    if (!isHW() && !f.cols.some((c) => c.role === "time") && sp.optional.includes("time")) notes.push("No time column found. The tool still processes the file, but it cannot check the loading rate or sampling.");
-    return `<section class="card" id="mapcard"><div class="row"><h3>${mark(S.confirmed[sig] ? "done" : "attn")}Column mapping · ${fs.length} file${fs.length === 1 ? "" : "s"} with this header</h3><span class="spacer"></span>
-        ${S.confirmed[sig] ? '<span class="chip ok">✓ Confirmed</span>' : `<button class="btn primary small" data-act="confirm" data-sig="${esc(sig)}" ${miss.length ? "disabled" : ""}>Confirm mapping</button>`}</div>
-      <div class="tblwrap"><table class="tbl"><thead><tr><th>Column in file</th><th>Unit</th><th>First values</th><th>Role ${help(HELP.role)}</th><th>Note</th></tr></thead><tbody>${rows}</tbody></table></div>
-      ${miss.length ? `<div class="notice">Map a column to: ${miss.map((r) => ROLE_LABEL[r]).join(", ")}.</div>` : ""}
-      ${notes.length ? `<ul class="small muted" style="margin:0;padding-left:18px">${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+    const line = (row, n, cls = "") => `<tr${cls ? ` class="${cls}"` : ""}><th scope="row">${n}</th>${cols.map((c) => `<td${off(c)}>${cellNum(row[c.index])}</td>`).join("")}</tr>`;
+    const span = cols.length, nb = sh.first - 1, open = S.showHold;
+    let body = `<tr class="nm"><th scope="row">Name</th>${cols.map((c) => `<td${off(c)}>${esc(c.name)}</td>`).join("")}</tr>`;
+    if (f.meta && f.meta.units_row) body += `<tr class="us"><th scope="row">Unit</th>${cols.map((c) => `<td${off(c)}>${esc(c.unit_text || "")}</td>`).join("")}</tr>`;
+    if (nb > 0) {
+      const what = sh.hold ? "Contact hold" : "Before the test";
+      body += `<tr class="hold"><th scope="row">1 to ${nb.toLocaleString()}</th><td colspan="${span}"><span>${what}, ${f.all_rows ? "included" : "left out"}</span>
+        ${f.all_rows ? "" : `<button class="linkbtn" data-act="showhold" aria-expanded="${!!open}">${open ? "Hide" : "Show"}</button>`}<button class="linkbtn" data-act="allrows" data-v="${f.all_rows ? 0 : 1}">${f.all_rows ? "Leave out" : "Include"}</button></td></tr>`;
+      if (open && !f.all_rows) {
+        body += sh.before.slice(0, nb).map((row, k) => line(row, k + 1, "pre")).join("");
+        if (nb > sh.before.length) body += `<tr class="more"><th></th><td colspan="${span}">${(nb - sh.before.length).toLocaleString()} more rows in this part</td></tr>`;
+      }
+    }
+    body += sh.head.slice(0, (f.all_rows ? sh.n : sh.last) - sh.start + 1).map((row, k) => line(row, (sh.start + k).toLocaleString(), k === 0 && nb > 0 && !f.all_rows ? "go" : "")).join("");
+    const end = f.all_rows ? sh.n : sh.last, left = end - sh.start + 1 - sh.head.length;
+    if (left > 0) body += `<tr class="more"><th></th><td colspan="${span}">${left.toLocaleString()} more rows, read to row ${end.toLocaleString()}</td></tr>`;
+    if (!f.all_rows && sh.last < sh.n) body += `<tr class="hold"><th scope="row">${(sh.last + 1).toLocaleString()} to ${sh.n.toLocaleString()}</th><td colspan="${span}"><span>After the test, left out</span></td></tr>`;
+    return `<div class="sheetwrap" tabindex="0" role="region" aria-label="First rows of ${esc(f.name)}"><table class="sheet"><thead><tr><th></th>${heads}</tr></thead><tbody>${body}</tbody></table></div>`;
+  }
+  function sheetSide(f, fs) {
+    const c = S.checks[f.id], sp = spec();
+    const tabs = fs.length > 1 ? `<div class="tabs">${fs.map((x) => `<button data-act="pfile" data-id="${x.id}" aria-pressed="${x.id === f.id}">${esc(stem(x.name))}</button>`).join("")}</div>` : "";
+    const li = (ok, t) => `<li class="${ok === false ? "bad" : ok ? "ok" : "note"}"><b aria-hidden="true">${ok === false ? "✗" : ok ? "✓" : "!"}</b><span>${t}</span></li>`;
+    let items = "", plot = "";
+    if (!c) plot = '<div class="noplot"><span class="busy"></span> Reading the columns</div>';
+    else if (c.error) { plot = '<div class="noplot">The curve appears once load and displacement are set.</div>'; items = li(false, esc(c.error)); }
+    else {
+      const x = S.test === "dct" ? "CMOD (mm)" : isTSR() ? "Deformation (mm)" : "LLD (mm)";
+      plot = plotSVG({ series: [{ cls: "raw", pts: c.plot, name: "Recorded" }], x, y: "Load (kN)" }, { w: 380, h: 260, band: c.trim });
+      items = (c.shape || []).map((q) => li(q.ok, esc(q.text))).join("");
+      const rt = c.rate, hz = c.hz;
+      if (rt.value != null) items += li(rt.ok, `Loading rate ${fmtSig(rt.value, 3)} ${sp.rate_unit}${rt.ok ? "" : `, target ${esc(rateTarget(sp))}`}`);
+      if (hz.value != null && hz.ok != null) items += li(hz.ok, `Sampling ${fmtSig(hz.value, 3)} Hz${hz.ok ? "" : `, needs ${hz.min} Hz`}`);
+      if (c.end && c.end.ok === false && (c.shape || []).every((q) => q.ok)) items += li(false, esc(c.end.short));
+      const g = f.cols.filter((q) => q.role !== "ignore" && q.unit_source === "guess" && unitKind(q.role));
+      if (g.length) items += li(null, `No unit in the file for ${g.map((q) => esc(SHEET_ROLE[q.role])).join(" and ")}. ${g.length === 1 ? "It is" : "They are"} set from the values, so check ${g.length === 1 ? "it" : "them"}.`);
+    }
+    return `<div class="sheetside"><h4>Does this look like your test?</h4>${tabs}${plot}<ul class="quick">${items}</ul>${unitHints((g) => g === f.signature)}</div>`;
+  }
+  function mappingCard([sig, fs]) {
+    const f = sheetFile(fs), sp = spec(), gs = groups(), many = gs.length > 1;
+    const letter = String.fromCharCode(65 + gs.findIndex(([g]) => g === sig));
+    const miss = missingRoles(f), done = S.confirmed[sig];
+    const notes = [];
+    if (isHW()) { notes.push(...f.notes); if (!f.cols.some((c) => c.role === "temp")) notes.push("No temperature column. The water temperature will not be checked."); }
+    else {
+      notes.push(...f.notes);
+      if (!f.cols.some((c) => c.role === "time") && sp.optional.includes("time")) notes.push("No time column. The tool still reads the file, but it cannot check the loading rate or sampling.");
+      if (f.cols.some((c) => c.role === "lld2") || f.cols.some((c) => c.role === "load2")) notes.push("Load 2 and LLD 2 are averaged with the first one.");
+      if (f.cols.some((c) => c.role === "lld" && /actuator|stroke|position|\bram\b/i.test(c.name))) notes.push("LLD comes from the machine stroke here. It is zeroed at the start load.");
+    }
+    const tabs = many ? `<div class="fmts" role="tablist" aria-label="File formats">${gs.map(([g, x], k) => `<button role="tab" data-act="group" data-sig="${esc(g)}" aria-selected="${g === sig}">Format ${String.fromCharCode(65 + k)}<small>${x.length} file${x.length === 1 ? "" : "s"}${S.confirmed[g] ? ', <span class="ok">confirmed</span>' : ""}</small></button>`).join("")}</div>` : "";
+    return `<section class="card" id="mapcard"><div class="row maphead"><h3>${mark(done ? "done" : "attn")}What is in each column?</h3><span class="spacer"></span>
+        ${done ? '<span class="chip ok">✓ Confirmed</span>' : `<button class="btn primary" data-act="confirm" data-sig="${esc(sig)}" ${miss.length ? "disabled" : ""}>${many ? `Confirm Format ${letter}` : "Confirm columns"}</button>`}</div>
+      <p class="small muted maplead">These are the first rows of ${fs.length === 1 ? "your file" : `<strong>${esc(f.name)}</strong>`}. Pick another heading to change what a column is, or its unit.${fs.length > 1 ? ` It applies to all ${fs.length} files with these columns.` : ""}</p>
+      ${tabs}
+      ${miss.length ? `<div class="notice">Pick a column for ${miss.map((r) => SHEET_ROLE[r]).join(" and ")}.</div>` : ""}
+      <div class="${isHW() ? "" : "mapgrid"}">${sheetTable(f)}${isHW() ? "" : sheetSide(f, fs)}</div>
+      ${notes.length ? `<ul class="small muted" style="margin:0;padding-left:18px">${[...new Set(notes)].map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
     </section>`;
   }
   function checksCard() {
@@ -398,21 +444,12 @@
       const rt = rt0;
       return `<tr><td>${esc(stem(f.name))}</td>${sp.grouped ? condCell(f) : ""}<td style="white-space:nowrap">${rt}</td><td class="small muted">${esc(rateTarget(sp))}</td><td style="white-space:nowrap">${hzt}</td><td class="small">${esc(c.segment)}${c.missing && c.missing.length ? ` · <span class="warn">missing ${c.missing.join(", ")}</span>` : ""}${c.end && c.end.ok === false ? `<br><span class="bad" title="${esc(c.end.text.replace(/<[^>]+>/g, ""))}">✗ ${esc(c.end.short)}</span>` : ""}</td><td class="rm">${rmBtn(f)}</td></tr>`;
     }).join("");
-    if (!S.previewFile || !S.files.find((f) => f.id === S.previewFile)) S.previewFile = S.files[0].id;
-    const pc = S.checks[S.previewFile];
-    afterFns.push(() => {});
-    return `<div class="grid2">
-      <section class="card"><h3>${mark(S.files.every((f) => { const c = S.checks[f.id]; return c && !c.error && !checkBad(c) && c.rate.text !== "No time column"; }) ? "done" : "attn")}Loading checks</h3>
+    return `<section class="card"><h3>${mark(S.files.every((f) => { const c = S.checks[f.id]; return c && !c.error && !checkBad(c) && c.rate.text !== "No time column"; }) ? "done" : "attn")}Loading checks</h3>
         <div class="tblwrap"><table class="tbl"><thead><tr><th>File</th>${sp.grouped ? "<th>Subset</th>" : ""}<th>${sp.control === "cmod" ? "CMOD" : sp.grouped ? "Deformation" : "LLD"} rate ${help(HELP.rate)}</th><th>Target</th><th>Sampling</th><th>Segment</th><th class="rm"><span class="sr">Remove</span></th></tr></thead><tbody>${rows}</tbody></table></div>
-        ${unitHints()}
+        ${unitHints((g) => g !== S.active)}
         ${sp.grouped ? `<p class="small muted">Tick Conditioned for each moisture-conditioned specimen. Unticked specimens are the dry subset.</p>` : ""}
         <p class="small muted">Rate is a line fit of ${sp.control === "cmod" ? "CMOD" : sp.grouped ? "deformation (the column mapped as LLD)" : "LLD"} vs. time from 25% of peak (rising) to the ${sp.end_load} kN cut-off${S.test === "dct" ? " (D7313 uses the slope of CMOD vs. time over the whole record)" : ""}. Checks warn only. They never block a run.</p>
-      </section>
-      <section class="card"><div class="row"><h3>Preview</h3><span class="spacer"></span>
-        <div class="tabs">${S.files.map((f) => `<button data-act="pfile" data-id="${f.id}" aria-pressed="${f.id === S.previewFile}">${esc(stem(f.name))}</button>`).join("")}</div></div>
-        ${pc && pc.plot ? plotSVG({ series: [{ cls: "raw", pts: pc.plot, name: "Recorded" }], x: S.test === "dct" ? "CMOD (mm), zeroed at the start load" : isTSR() ? "Deformation (mm), zeroed at the start load" : "LLD (mm), zeroed at the start load", y: "Load (kN)" }, { h: 300, band: pc.trim }) : '<p class="muted small">Pick the columns to see the curve.</p>'}
-        <p class="small muted">Shaded: the part kept after the start and end trims.</p>
-      </section></div>`;
+      </section>`;
   }
 
   const condCell = (f) => `<td><label class="condchk"><input type="checkbox" data-act="condchk" data-id="${esc(f.id)}" ${S.cond[f.id] ? "checked" : ""}><span>Conditioned</span></label></td>`;
@@ -1184,7 +1221,7 @@
     return out;
   }
   function plotSVG(pl, opt = {}) {
-    const W = 640, H = opt.h || 300, L = 52, R = 14, T = 12, B = 40;
+    const W = opt.w || 640, H = opt.h || 300, L = 52, R = 14, T = 12, B = 40;
     let xmax = 0, ymax = 0;
     const all = [...(pl.series || [])];
     all.forEach((s) => s.pts.forEach(([x, y]) => { if (fin(x) && x > xmax) xmax = x; if (fin(y) && y > ymax) ymax = y; }));
@@ -1271,6 +1308,8 @@
       r.files.filter((f) => !f.error).forEach((f) => {
         if (!f.cols && !isHW()) { S.fileErrors.push({ name: f.name, error: "This is a Hamburg wheel-tracking file. Pick HWTT in step 1 to process it." }); API("forget", { ids: [f.id] }).catch(() => {}); return; }
         if (f.cols) f.cols.forEach((c) => { if (c.role === "ignore") c.unit = c.unit || null; });
+        const twin = f.cols && S.files.find((x) => x.signature === f.signature);
+        if (twin) { f.cols.forEach((c, k) => { const q = twin.cols[k]; c.role = q.role; c.unit = q.unit; c.unit_source = q.unit_source; }); f.all_rows = twin.all_rows; }
         S.files.push(f);
       });
       const tab = S.files.find((f) => f.signature);
@@ -1349,7 +1388,7 @@
   function mappingOf(f) {
     const roles = {}, units = {};
     f.cols.forEach((c) => { if (c.role !== "ignore") { roles[c.role] = c.index; units[c.role] = c.unit; } });
-    return { roles, units };
+    return f.all_rows ? { roles, units, all_rows: true } : { roles, units };
   }
   // HWTT: group the files into wheels, then read each wheel's length, end of test and water temperature.
   async function hwRefresh() {
@@ -1375,9 +1414,23 @@
       if (role !== "ignore") f.cols.forEach((x) => { if (x.role === role && x.index !== idx) x.role = "ignore"; });
       c.role = role;
       const k = unitKind(role);
-      if (k && !UNITS[k].some(([v]) => v === c.unit)) { c.unit = UNITS[k][0][0]; c.unit_source = "guess"; }
+      if (isHW()) { if (k && !UNITS[k].some(([v]) => v === c.unit)) { c.unit = UNITS[k][0][0]; c.unit_source = "guess"; } }
+      else { c.unit = k ? c.unit : null; if (c.unit_source !== "user" || !k || !UNITS[k].some(([v]) => v === c.unit)) c.unit_source = null; }
     });
     S.confirmed[sig] = false;
+  }
+  // Units that the user has not picked: read from the file, else worked out from the values and the loading rate.
+  async function autoUnits(sig) {
+    const fs = S.files.filter((f) => f.signature === sig); if (!fs.length) return;
+    const f = sheetFile(fs), roles = mappingOf(f).roles, fixed = {};
+    f.cols.forEach((c) => { if (c.role !== "ignore" && c.unit_source === "user") fixed[c.role] = c.unit; });
+    let got = {};
+    try { got = (await API("autounits", { test: S.test, id: f.id, roles, fixed })).units; } catch (e) { /* the defaults below apply */ }
+    fs.forEach((x) => x.cols.forEach((c) => {
+      const k = unitKind(c.role), g = got[c.role];
+      if (!k) { c.unit = null; return; }
+      if (g) { c.unit = g.unit; c.unit_source = g.source; } else if (!UNITS[k].some(([v]) => v === c.unit)) { c.unit = UNITS[k][0][0]; c.unit_source = "guess"; }
+    }));
   }
   function filePayload(f) {
     if (isHW()) {
@@ -1482,7 +1535,7 @@
     }
     else if (a === "examples") loadExamples();
     else if (a === "group") { S.active = t.dataset.sig; render(); }
-    else if (a === "gconfirm") { S.active = t.dataset.sig; render(); const m = app.querySelector('[data-act="confirm"]'); if (m) m.closest(".card").scrollIntoView({ behavior: "smooth", block: "start" }); }
+    else if (a === "gconfirm") { S.active = t.dataset.sig; render(); const m = app.querySelector('[data-act="confirm"]'); if (m) document.getElementById("mapcard").scrollIntoView({ behavior: "smooth", block: "start" }); }
     else if (a === "rmfile") { e.stopPropagation(); removeFiles([t.dataset.id]); }
     else if (a === "rmwheel") { const w = S.wheels.find((x) => x.curve === t.dataset.id); removeFiles([t.dataset.id, w && w.log].filter((x, i, arr) => x && arr.indexOf(x) === i)); }
     else if (a === "showtemp") { S.showTemp = !S.showTemp; render(); }
@@ -1497,7 +1550,19 @@
       fs.forEach((f) => { const c = f.cols.find((x) => x.index === i); c.unit = t.dataset.u; c.unit_source = "user"; });
       S.confirmed[sig] = false; S.run = null; render(); runChecks(fs.map((f) => f.id)).then(render);
     }
-    else if (a === "confirm") { S.confirmed[t.dataset.sig] = true; render(); }
+    else if (a === "confirm") {
+      S.confirmed[t.dataset.sig] = true;
+      const next = groups().find(([g]) => !S.confirmed[g]);  // go straight to the next format
+      if (next) S.active = next[0];
+      render();
+      if (next) document.getElementById("mapcard").scrollIntoView({ block: "start" });
+    }
+    else if (a === "showhold") { S.showHold = !S.showHold; render(); }
+    else if (a === "allrows") {
+      const fs = S.files.filter((f) => f.signature === S.active);
+      fs.forEach((f) => { f.all_rows = t.dataset.v === "1"; });
+      S.confirmed[S.active] = false; S.run = null; render(); runChecks(fs.map((f) => f.id)).then(render);
+    }
     else if (a === "pfile") { S.previewFile = t.dataset.id; render(); }
     else if (a === "mode") { S.settings.mode = t.dataset.v; render(); refreshPreview(); }
     else if (a === "poisson") { S.settings.poisson = t.dataset.v; render(); refreshPreview(); }
@@ -1535,11 +1600,13 @@
     const a = t.dataset.act;
     if (a === "role" || a === "unit") {
       const sig = S.active, idx = +t.dataset.i;
+      const fs = S.files.filter((f) => f.signature === sig), at = `[data-act="${a}"][data-i="${idx}"]`, x = scrollY;
       if (a === "role") setRole(sig, idx, t.value);
-      else S.files.filter((f) => f.signature === sig).forEach((f) => { const c = f.cols.find((x) => x.index === idx); c.unit = t.value; c.unit_source = "user"; });
-      S.confirmed[sig] = false;
-      const ids = S.files.filter((f) => f.signature === sig).map((f) => f.id);
-      render(); await runChecks(ids); render();
+      else fs.forEach((f) => { const c = f.cols.find((x) => x.index === idx); if (t.value === "auto") c.unit_source = null; else { c.unit = t.value; c.unit_source = "user"; } });
+      S.confirmed[sig] = false; S.run = null;
+      const back = () => { const wrap = app.querySelector(".sheetwrap"), l = wrap ? wrap.scrollLeft : 0; render(); const w2 = app.querySelector(".sheetwrap"); if (w2) w2.scrollLeft = l; const n = app.querySelector("#mapcard " + at); if (n) n.focus({ preventScroll: true }); scrollTo(0, x); };
+      if (!isHW()) await autoUnits(sig);
+      back(); await runChecks(fs.map((f) => f.id)); back();
     } else if (a === "inc") {
       S.manual[t.dataset.id] = t.checked ? undefined : false;
       if (!t.checked && !S.reasons[t.dataset.id]) S.reasons[t.dataset.id] = "excluded by hand";
@@ -1626,7 +1693,7 @@
       step: 1, seen: 1, domain: "service", test: "ifit", temp: "25.0", tempUnit: "C", files: [], active: null, confirmed: {}, checks: {}, previewFile: null,
       settings: defaultsFor("ifit"), dimMode: "avg", dims: {}, labels: {}, cond: {}, typed: [], batch: { project: "", mix: "", date: S.batch.date, vma: "", nmas: "", binder: "", pg: "" },
       preview: null, previewBusy: false, run: null, manual: {}, reasons: {}, outlier: false, curveSel: "all", exp: { format: "xlsx", include_excluded: true },
-      no: 1, nextNo: 2, exported: false, batches: [], wheels: [], hw: {}, showTemp: false, profSel: null, fileErrors: [], example: null,
+      no: 1, nextNo: 2, exported: false, batches: [], wheels: [], hw: {}, showTemp: false, showHold: false, profSel: null, fileErrors: [], example: null,
     });
     const at = (n) => { S.step = n; S.seen = Math.max(S.seen, n); render(); };
     const confirmAll = (v) => groups().forEach(([sig]) => (S.confirmed[sig] = v));
@@ -1636,7 +1703,7 @@
       { title: "Add your files", text: "One file per specimen. This tour uses four example files.", next: "Next: Columns", busy: "Loading four example files.",
         enter: async () => { if (!S.files.length) { await loadExamples(); if (!S.files.length) throw new Error("The example files did not load. Check your connection and try again."); } confirmAll(false); at(2); },
         target: () => document.getElementById("drop") && document.getElementById("drop").closest(".card") },
-      { title: "Check the columns", text: "The tool guesses load, displacement and time. Check them once, then confirm.", next: "Next: Process",
+      { title: "Check the columns", text: "These are the first rows of the file. If the curve looks like your test, confirm.", next: "Next: Process",
         enter: () => at(2), target: () => document.getElementById("mapcard") },
       { title: "Enter the dimensions", text: "Type them, or accept the defaults. Then run the analysis.", next: "Next: Results",
         enter: () => { confirmAll(true); S.dims = {}; S.run = null; at(3); refreshPreview(50); }, target: () => document.getElementById("dimcard") },

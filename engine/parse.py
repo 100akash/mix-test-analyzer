@@ -250,6 +250,14 @@ def _unit_from_text(s):
     return None, None
 
 
+def _rises(v):
+    """Does a column rise overall? Averages of 25 slices, so sensor noise and a hold at the start do not matter."""
+    if len(v) < 25:
+        return False
+    m = np.array([float(np.mean(q)) for q in np.array_split(v, 25)])
+    return bool(np.ptp(m) > 0 and np.mean(np.diff(m) > -0.01 * np.ptp(m)) > 0.9 and m[-1] > m[0] + 0.8 * np.ptp(m))
+
+
 def guess_columns(header, units, arr):
     """Guess role and unit for every column."""
     cols = []
@@ -263,7 +271,7 @@ def guess_columns(header, units, arr):
         info = {"index": i, "name": h, "unit_text": units[i], "first": [float(x) for x in fin[:3]],
                 "min": float(fin.min()) if len(fin) else None, "max": float(fin.max()) if len(fin) else None}
         score = {}
-        if re.search(r"\b(point|pt|index|count|sample|step|cycle|segment)s?\b", name):
+        if re.search(r"\b(point|pt|index|count|sample|step|cycle|segment|row|record|no|id|scan)s?\b", name):
             score["ignore"] = 5
         if re.search(r"time|\bsec\b|elapsed", name) or ukind == "time":
             score["time"] = 6
@@ -284,15 +292,27 @@ def guess_columns(header, units, arr):
         info["unit_source"] = "header" if u else None
         cols.append(info)
 
-    # time column fallback: first monotonic column with steady steps
+    # time column fallback: the increasing column with the steadiest steps. A clock is steadier than a sensor.
+    # Whole numbers going up by one are a row counter, never time or displacement.
+    for c in cols:
+        d = np.diff(arr[:, c["index"]][np.isfinite(arr[:, c["index"]])])
+        c["counter"] = bool(len(d) > 5 and np.allclose(d, 1.0) and c["first"] and float(c["first"][0]).is_integer())
     if not any("time" in c["scores"] for c in cols):
+        best = None
         for c in cols:
             col = arr[:, c["index"]]
             d = np.diff(col[np.isfinite(col)])
-            if len(d) > 5 and np.mean(d > 0) > 0.95 and np.std(d) < 0.2 * abs(np.mean(d)) and "ignore" not in c["scores"]:
-                if not (c["first"] and float(c["first"][0]).is_integer() and abs(np.mean(d) - 1) < 1e-9):
-                    c["scores"]["time"] = 3
-                    break
+            if c["counter"] or c["scores"] or len(d) <= 5 or np.mean(d > 0) <= 0.95:
+                continue
+            d = d[d > 0]  # a clock may restart between a hold and the test
+            uneven = float(np.std(d) / np.mean(d))
+            if uneven < 0.2 and (best is None or uneven < best[0]):
+                best = (uneven, c)
+        # with a single rising column and no named displacement, that column is the displacement
+        others = [c for c in cols if best and c is not best[1] and not c["counter"] and not c["scores"]
+                  and _rises(arr[:, c["index"]][np.isfinite(arr[:, c["index"]])])]
+        if best and (others or any({"lld", "cmod"} & set(c["scores"]) for c in cols)):
+            best[1]["scores"]["time"] = 3
 
     # value-based guesses for columns the names do not explain
     n = arr.shape[0]
@@ -300,7 +320,7 @@ def guess_columns(header, units, arr):
         c = arr[:, i]
         return c[np.isfinite(c)]
     named = lambda role: any(role in c["scores"] for c in cols)
-    free = [c for c in cols if not c["scores"]]
+    free = [c for c in cols if not c["scores"] and not c["counter"]]
     if not named("load"):
         best = None
         for c in free:
@@ -322,8 +342,7 @@ def guess_columns(header, units, arr):
             v = _fin(c["index"])
             if len(v) < 20 or np.ptp(v) <= 0:
                 continue
-            d = np.diff(v)
-            if np.mean(d >= -1e-12) > 0.9:
+            if _rises(v):
                 c["scores"]["lld"] = 2
                 c["by_values"] = True
                 break
@@ -379,6 +398,33 @@ def _unit_from_values(role, col):
             return "ms", "guess"
         return "s", "guess"
     return None, "unknown"
+
+
+KIND = {"load": "load", "load2": "load", "lld": "disp", "lld2": "disp", "cmod": "disp", "time": "time"}
+# Peak loads (kN) wide enough for any mix. Only used to choose between metric and US units when a file names none.
+PEAK_KN = {"ifit": (0.5, 12), "idealct": (2, 50), "donut": (2, 50), "scb": (0.5, 15), "sltscb": (0.5, 20), "dct": (0.5, 12),
+           "idt": (5, 150), "htidt": (0.5, 20), "idealrt": (1, 40), "tsr": (2, 60)}
+
+
+def header_unit(name, unit_text, role):
+    """Unit named by the file for this role, or None. A unit of the wrong kind does not count."""
+    for txt in (unit_text, name):
+        u, kind = _unit_from_text(txt) if txt else (None, None)
+        if u and kind == KIND.get(role):
+            return u
+    return None
+
+
+def load_unit(col, test):
+    """Load unit from the size of the peak. Metric first, US units only when metric makes no sense for the test."""
+    fin = np.abs(col[np.isfinite(col)])
+    if not len(fin):
+        return "kn"
+    mx, (lo, hi) = float(fin.max()), PEAK_KN.get(test, (0.5, 150))
+    for u in ("kn", "n", "lbf", "kip"):
+        if lo <= mx * LOAD_UNITS[u] <= hi:
+            return u
+    return _unit_from_values("load", col)[0]
 
 
 def time_segment(t, P=None):

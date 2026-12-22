@@ -28,7 +28,7 @@ def _id(prefix):
 
 
 # ------------------------------------------------------------------ helpers
-def _record(fid, roles, units, test):
+def _record(fid, roles, units, test, all_rows=False):
     f = FILES.get(fid)
     if f is None:
         raise ValueError("This file is no longer loaded. Add it again.")
@@ -52,7 +52,14 @@ def _record(fid, roles, units, test):
     stop = len(P)
     if t is not None:
         start, stop = parse.time_segment(t, P)
-        if start or stop < len(P):
+        if all_rows and (start or stop < len(P)):
+            # keep every row: the clock runs on across each restart
+            start, stop = 0, len(P)
+            d = np.diff(t)
+            step = float(np.median(d[d > 0])) if (d > 0).any() else 0.0
+            t = np.concatenate([[t[0]], t[0] + np.cumsum(np.where(d < 0, step, d))])
+            seg_note = "All rows, hold included"
+        elif start or stop < len(P):
             seg_note = f"Rows {start + 1:,} to {stop:,}" + (", after the contact hold" if start and stop == len(P) else "")
     P = P * parse.LOAD_UNITS[units.get("load") or "kn"]
     P2 = col("load2")
@@ -313,7 +320,7 @@ def _typed(test, f, st):
 def _analyze(test, f, st):
     if f.get("typed"):
         return _typed(test, f, st)
-    rec = _record(f["id"], f["roles"], f.get("units", {}), test)
+    rec = _record(f["id"], f["roles"], f.get("units", {}), test, bool(f.get("all_rows")))
     dims = _clean_dims(test, f.get("dims", {}))
     res = ANALYZE[test](rec, dims, st)
     pr = res["pr"]
@@ -336,6 +343,8 @@ def _analyze(test, f, st):
         warn.insert(0, checks["end"]["text"])
     if rec.get("flipped"):
         res["notes"] = [_flip_text(rec["flipped"]) + ": the file records them as negative."] + list(res.get("notes") or [])
+    if f.get("all_rows") and rec["segment"].startswith("All rows"):
+        res["notes"] = list(res.get("notes") or []) + ["Rows outside the test block, such as the contact hold, were included by choice."]
     if rec["missing"]:
         warn.append("Missing column: " + ", ".join(rec["missing"]) + ".")
     if not rec["has_time"] and "time" not in rec["missing"]:
@@ -385,23 +394,107 @@ def _hwtt_info(fid, name, rd):
             "setup": rd.get("setup"), "end": (rd.get("machine") or {}).get("reason")}
 
 
-def _units_by_rate(test, fid, cols, roles, notes):
-    """When the file does not name a unit, let the known loading rate settle it."""
-    units = {c["role"]: c["unit"] for c in cols if c["role"] != "ignore"}
+HEAD = 10  # rows of the file shown in the column step
+
+
+def auto_units(test, fid, roles, fixed=None):
+    """Units for every mapped column: named in the file, else from the values, then checked with the loading rate.
+    fixed holds the units the user chose. Returns {role: {"unit", "source"}}, source being
+    user, header, guess (values only) or rate (the known loading rate confirms it)."""
+    f = FILES[fid]
+    fixed, out = fixed or {}, {}
+    for role, i in roles.items():
+        if role not in parse.KIND or i in (None, "", -1):
+            continue
+        i = int(i)
+        if fixed.get(role):
+            out[role] = {"unit": fixed[role], "source": "user"}
+            continue
+        u = parse.header_unit(f["header"][i], f["units"][i], role)
+        if u:
+            out[role] = {"unit": u, "source": "header"}
+        elif parse.KIND[role] == "load":
+            out[role] = {"unit": parse.load_unit(f["arr"][:, i], test), "source": "guess"}
+        else:
+            out[role] = {"unit": parse._unit_from_values(role, f["arr"][:, i])[0] or ("s" if role == "time" else "mm"), "source": "guess"}
+    _rate_settles(test, fid, roles, out)
+    # one system per file: inches go with lbf
+    disp = [k for k in ("lld", "lld2", "cmod") if k in out]
+    sure = {out[k]["unit"] for k in disp if out[k]["source"] != "guess"}
+    if out.get("load", {}).get("source") in ("header", "user") and out["load"]["unit"] in ("lbf", "kip"):
+        sure = sure or {"in"}
+    if sure == {"in"}:
+        for k in disp:
+            if out[k]["source"] == "guess":
+                out[k]["unit"] = "in"
+        for k in ("load", "load2"):
+            if out.get(k, {}).get("source") == "guess" and out[k]["unit"] == "n":
+                out[k]["unit"] = "lbf"
+    return out
+
+
+def _rate_settles(test, fid, roles, out):
+    """The standard fixes the loading rate, so it can confirm or correct guessed displacement and time units."""
+    x_role = "cmod" if specs.TESTS[test]["control"] == "cmod" else "lld"
+    open_ = [k for k in (x_role, "time") if out.get(k, {}).get("source") == "guess"]
+    if not open_ or x_role not in out or "time" not in out:
+        return
+    units = {k: v["unit"] for k, v in out.items()}
     try:
         rec = _record(fid, roles, units, test)
-        x = rec["cmod"] if test == "dct" else rec["u"]
-        if x is None or not rec["has_time"]:
-            return
+        x = rec["cmod"] if x_role == "cmod" else rec["u"]
         pr = core.prepare(rec["t"], rec["P"], x, 0.0, 0.0, extra={"cmod": rec["cmod"]} if rec["cmod"] is not None else None)
         rate = _rate(test, rec, pr, {"rate_mm_s": core.linfit(pr["t"], pr["u"])[0]} if test == "dct" else None)
-    except Exception:  # the mapping step reports problems in the file
+    except Exception:  # the column step reports problems in the file
         return
     hint = _unit_hint(test, rate.get("value"), units)
-    col = next((c for c in cols if hint and c["role"] == hint["role"]), None)
-    if col and col.get("unit_source") == "guess":
-        col["unit"], col["unit_source"] = hint["unit"], "rate"
-        notes.append(f"{col['name']} has no unit. The loading rate fits {UNIT_WORDS[hint['unit']]}, so that is set.")
+    if hint and hint["role"] not in open_ or hint is None and not rate.get("ok"):
+        return
+    if hint:
+        out[hint["role"]]["unit"] = hint["unit"]
+    for k in open_:
+        out[k]["source"] = "rate"
+    if x_role == "lld" and out.get("lld2", {}).get("source") == "guess":
+        out["lld2"] = dict(out["lld"])
+
+
+def r_autounits(body):
+    return {"units": auto_units(body["test"], body["id"], body["roles"], body.get("fixed"))}
+
+
+def _rows(fid, roles, all_rows=False):
+    """First rows of the test for the column step, plus the rows before it (contact hold) and after it."""
+    arr = FILES[fid]["arr"]
+    n, t, P = len(arr), roles.get("time"), roles.get("load")
+    a, b = 0, n
+    if t not in (None, "", -1):
+        a, b = parse.time_segment(arr[:, int(t)], arr[:, int(P)] if P not in (None, "", -1) else None)
+    hold = False
+    if a and P not in (None, "", -1):
+        L = np.abs(arr[:, int(P)])
+        hold = bool(np.nanmax(L[:a]) < 0.2 * np.nanmax(L[a:b]))
+    s = 0 if all_rows else a
+    return {"n": n, "first": a + 1, "last": b, "hold": hold, "start": s + 1, "head": arr[s:s + HEAD].tolist(),
+            "before": arr[:HEAD].tolist() if a and not all_rows else []}
+
+
+def _shape(test, rec, pr):
+    """Does the record look like a test: load up to a peak and down again, displacement growing?"""
+    P, k, n = pr["P"], pr["ip"], len(pr["P"])
+    x = pr["u"]
+    strength = test in ("idt", "htidt", "tsr", "idealrt")
+    out = []
+    up = k > 0.01 * n and float(np.nanmin(P[: k + 1])) < 0.6 * P[k]
+    down = strength or (k < n - 2 and P[-1] < 0.9 * P[k])
+    text = (f"Load peaks at {P[k]:.2f} kN" + ("" if strength else ", then falls")) if up and down else "Load does not rise to a peak and fall. Check the load column."
+    out.append({"ok": bool(up and down), "text": text})
+    if x is not None and np.isfinite(x).all() and (rec["u"] is not None or rec["cmod"] is not None):
+        nm = "CMOD" if test == "dct" else "LLD"
+        # averages of 25 slices, so sensor noise in the slow tests does not matter
+        m = np.array([float(np.mean(c)) for c in np.array_split(x, min(25, n)) if len(c)])
+        ok = bool(np.ptp(m) > 0 and np.mean(np.diff(m) > 0) > 0.8 and m[-1] > m[0] + 0.8 * np.ptp(m))
+        out.append({"ok": ok, "text": f"{nm} grows to {float(np.max(x)):.3g} mm" if ok else f"{nm} does not grow steadily. Check the {nm} column."})
+    return out
 
 
 def r_parse(body):
@@ -425,16 +518,17 @@ def r_parse(body):
             fid = _id("f")
             FILES[fid] = {"name": name, "header": header, "units": units, "arr": arr, "meta": meta}
             if test in specs.TESTS and test != "hwtt":
-                _units_by_rate(test, fid, cols, roles, notes)
-            tcol = roles.get("time")
-            lcol = roles.get("load")
+                for role, u in auto_units(test, fid, roles).items():
+                    c = next(c for c in cols if c["index"] == roles[role])
+                    c["unit"], c["unit_source"] = u["unit"], u["source"]
+            tcol, lcol = roles.get("time"), roles.get("load")
             seg = parse.time_segment(arr[:, tcol], arr[:, lcol] if lcol is not None else None) if tcol is not None else (0, len(arr))
             reset = seg != (0, len(arr))
             if test == "hwtt":
                 meta["kind"] = "table"
             out.append({"id": fid, "name": name, "rows": int(arr.shape[0]), "header": header, "cols": cols,
                         "roles": roles, "notes": notes, "signature": parse.signature(header), "meta": meta,
-                        "time_reset": reset, "test_rows": [seg[0] + 1, seg[1]]})
+                        "time_reset": reset, "test_rows": [seg[0] + 1, seg[1]], "sheet": _rows(fid, roles)})
         except Exception as e:
             out.append({"name": name, "error": str(e)})
     return {"files": out}
@@ -455,7 +549,8 @@ def r_check(body):
     out = []
     for f in body.get("files", []):
         try:
-            rec = _record(f["id"], f["roles"], f.get("units", {}), test)
+            sheet = _rows(f["id"], f["roles"], bool(f.get("all_rows")))
+            rec = _record(f["id"], f["roles"], f.get("units", {}), test, bool(f.get("all_rows")))
             x = rec["u"] if rec["u"] is not None else rec["cmod"]
             if test in ("scb", "dct") and rec["cmod"] is not None and test == "dct":
                 x = rec["cmod"]
@@ -470,7 +565,7 @@ def r_check(body):
             full = pr["full"]
             if rate.get("ok") is False:
                 rate["hint"] = _unit_hint(test, rate["value"], f.get("units", {}))
-            out.append({"id": f["id"], "rate": rate, "end": _end(test, pr, st), "hz": _hz(test, rec), "segment": rec["segment"],
+            out.append({"id": f["id"], "rate": rate, "end": _end(test, pr, st), "sheet": sheet, "shape": _shape(test, rec, pr), "hz": _hz(test, rec), "segment": rec["segment"],
                         "missing": rec["missing"], "pmax": float(pr["P"].max()),
                         "plot": core.decimate(full["u"], full["P"], 300),
                         "trim": [float(pr["u"][0]), float(pr["u"][-1])]})
@@ -637,7 +732,7 @@ def r_export(body):
     return {"name": name, "b64": base64.b64encode(data).decode("ascii")}
 
 
-ROUTES = {"tests": r_tests, "parse": r_parse, "hwtt_group": r_hwtt_group, "hwtt_check": r_hwtt_check, "forget": r_forget, "check": r_check, "preview": r_preview,
+ROUTES = {"tests": r_tests, "parse": r_parse, "hwtt_group": r_hwtt_group, "hwtt_check": r_hwtt_check, "forget": r_forget, "check": r_check, "autounits": r_autounits, "preview": r_preview,
           "run": r_run, "export": r_export}
 
 

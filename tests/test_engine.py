@@ -252,6 +252,55 @@ def test_hold_and_unload_blocks_are_left_out():
         assert abs(_ifit_run(_ifit_text(X, head))[0]["outputs"]["FI"] - ref) < 1e-6
 
 
+def _load(test, data, name="a.csv"):
+    f = call("parse", {"test": test, "files": [{"name": name, "b64": base64.b64encode(data).decode()}]})["files"][0]
+    assert not f.get("error"), f
+    return f
+
+
+def _check(test, f, roles=None, units=None, **kw):
+    units = units or {c["role"]: c["unit"] for c in f["cols"] if c["role"] != "ignore"}
+    return call("check", {"test": test, "files": [{"id": f["id"], "roles": roles or f["roles"], "units": units, **kw}]})["files"][0]
+
+
+def test_units_are_found_without_labels():
+    A = _ifit_rows()
+    us = A * [1, 1 / 25.4, 1 / 4.4482216e-3]
+    for X, want in ((A, ("s", "mm", "kn")), (us, ("s", "in", "lbf"))):
+        a = call("autounits", {"test": "ifit", "id": _load("ifit", _ifit_text(X, "a,b,c"))["id"], "roles": {"time": 0, "lld": 1, "load": 2}})["units"]
+        assert tuple(a[k]["unit"] for k in ("time", "lld", "load")) == want, a
+        assert a["lld"]["source"] == "rate" and a["load"]["source"] == "guess"
+    # a unit chosen by hand is kept
+    a = call("autounits", {"test": "ifit", "id": _load("ifit", _ifit_text(A, "a,b,c"))["id"], "roles": {"time": 0, "lld": 1, "load": 2}, "fixed": {"load": "lbf"}})["units"]
+    assert a["load"] == {"unit": "lbf", "source": "user"}
+
+
+def test_columns_are_found_without_names():
+    A = _ifit_rows()
+    X = np.c_[np.arange(1, len(A) + 1), A[:, 2], A[:, 1], A[:, 0]]  # row number, load, LLD, time
+    f = _load("ifit", _ifit_text(X, "Column 1,Column 2,Column 3,Column 4"))
+    assert {k: f["roles"][k] for k in ("time", "load", "lld")} == {"time": 3, "load": 1, "lld": 2}
+
+
+def test_first_rows_and_hold():
+    A, k = _ifit_rows(), np.arange(0, 1, 0.02)
+    f = _load("ifit", _ifit_text(np.r_[np.c_[k, 0 * k, 0 * k + 0.1], A], "Time (s),LLD (mm),Load (kN)"))
+    sh = _check("ifit", f)["sheet"]
+    assert len(sh["head"]) == 10 and sh["start"] == len(k) + 1  # counted from 1
+    inc = _check("ifit", f, all_rows=True)
+    assert inc["sheet"]["start"] == 1 and "hold included" in inc["segment"]
+
+
+def test_shape_check_catches_swapped_columns():
+    f = _load("ifit", _ifit_text(_ifit_rows(), "Time (s),LLD (mm),Load (kN)"))
+    assert all(x["ok"] for x in _check("ifit", f)["shape"])
+    bad = _check("ifit", f, {**f["roles"], "load": f["roles"]["lld"], "lld": f["roles"]["load"]})
+    assert not all(x["ok"] for x in bad["shape"])
+    for t in TESTS:
+        for g in parse(t):
+            assert all(x["ok"] for x in _check(t, g)["shape"]), g["name"]
+
+
 def test_errors_are_readable():
     r = json.loads(routes.handle_json("parse", json.dumps({"files": [{"name": "x.xls", "b64": ""}]})))
     assert r["ok"] and "not supported" in r["data"]["files"][0]["error"]
