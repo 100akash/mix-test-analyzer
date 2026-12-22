@@ -35,6 +35,28 @@ def _plain(html):
     return s.replace("&nbsp;", " ")
 
 
+def _short(label, n):
+    """Shorten a long label but keep its specimen part: "Dense graded 19… · R1"."""
+    label = str(label)
+    if len(label) <= n:
+        return label
+    head, dot, tail = label.rpartition(" · ")
+    if dot and len(tail) <= n - 6:
+        return head[: n - len(tail) - 4].rstrip() + "… · " + tail
+    k = min(5, n // 3)
+    return label[: n - k - 1].rstrip() + "…" + label[-k:]
+
+
+def _mixes(labels):
+    """Mix part of each label ("Mix A · R1", "mixA_R1"), or None when the labels do not name a mix each."""
+    out = []
+    for s in labels:
+        m = re.match(r"^(.*?)\s*(?:·\s*\S.*|[\s_\-.]+(?:r|rep|s|spec|specimen|sample|left|right|l)?[\s_\-]?\d*)$", str(s), re.I)
+        out.append(m.group(1).strip() if m and m.group(1).strip() else None)
+    n = len(set(out))
+    return out if all(out) and 1 < n <= len(out) / 2 else None
+
+
 def _fmt(v, dp):
     if v is None or (isinstance(v, float) and not math.isfinite(v)):
         return "–"
@@ -504,6 +526,9 @@ def _pdf(run, batch, mask, reasons):
         keys = spec["table"]
         olab = {o["key"]: o for o in spec["outputs"]}
         head = ["Specimen"] + (["Subset"] if grouped else []) + [SHORT.get(k, k) for k in keys] + ["Status"]
+        cw = min(0.1, (0.86 - 0.17 - (0.12 if grouped else 0) - 0.17) / max(1, len(keys)))
+        wcol = [0.17] + ([0.12] if grouped else []) + [cw] * len(keys) + [0.25]
+        nst = int((0.86 - sum(wcol[:-1])) / 0.0062)  # characters that fit before the margin
         body = []
         for rep, m, why in zip(reps, mask, reasons):
             o = rep["res"]["outputs"]
@@ -512,8 +537,7 @@ def _pdf(run, batch, mask, reasons):
                 st += " · warnings"
             if rep["res"].get("typed"):
                 st += " · typed peak"
-            body.append([rep["label"][:22]] + ([_group(rep)] if grouped else []) + [_fmt(o.get(k), olab[k]["dp"]) if not (olab[k].get("sci") and o.get(k) is not None) else f"{o.get(k):.3g}" for k in keys] + [st[:34]])
-        wcol = [0.17] + ([0.12] if grouped else []) + [0.1] * len(keys) + [0.25]
+            body.append([_short(rep["label"], 22)] + ([_group(rep)] if grouped else []) + [_fmt(o.get(k), olab[k]["dp"]) if not (olab[k].get("sci") and o.get(k) is not None) else f"{o.get(k):.3g}" for k in keys] + [st if len(st) <= nst else st[: nst - 1] + "…"])
         LINE, BOTTOM = 0.017, 0.11
         # the changes line sits at the bottom of page 1, so the table stops above it
         fit1 = max(0, int((y - 0.022 - BOTTOM) / LINE) - 1)
@@ -543,7 +567,7 @@ def _pdf(run, batch, mask, reasons):
             rest = rest[n:]
         # curves and the index chart: under the table when there is room, else on a page of their own
         room = y - 0.02 - (0.13 if cur is fig else 0.08)
-        if room < (0.2 if len(reps) <= 8 else 0.26):
+        if room < (0.2 if len(reps) <= 8 else 0.38):
             cur = plt.figure(figsize=(W, H))
             frame(cur, 0, f"{spec['name']} summary report", "Curves and index by replicate")
             top, bot = 0.88, 0.42
@@ -551,8 +575,8 @@ def _pdf(run, batch, mask, reasons):
             top, bot = y - 0.03, (0.13 if cur is fig else 0.08)
         many = len(reps) > 8
         # colour by mix when labels carry one ("Mix A · R1"), so many replicates stay readable
-        groups_ = [r["label"].split("·")[0].strip() if "·" in r["label"] else None for r in reps]
-        by_mix = len(reps) > 6 and all(groups_) and 1 < len(set(groups_)) <= 8
+        groups_ = _mixes([r["label"] for r in reps])
+        by_mix = len(reps) > 6 and bool(groups_) and len(set(groups_)) <= 20 and not grouped
         mixes = list(dict.fromkeys(groups_)) if by_mix else []
         import matplotlib.cm as cm
         tab = [matplotlib.colors.to_hex(c) for c in cm.tab20.colors]
@@ -560,9 +584,10 @@ def _pdf(run, batch, mask, reasons):
             if grouped:
                 return gcol(rep)
             if by_mix:
-                return MIXPAL[mixes.index(groups_[i]) % len(MIXPAL)]
+                return MIXPAL[mixes.index(groups_[i])] if len(mixes) <= 8 else tab[mixes.index(groups_[i])]
             return PAL[i % len(PAL)] if len(reps) <= 6 else MIXPAL[i % 8] if len(reps) <= 8 else tab[i % 20]
-        leg_h = 0.0 if not many else (0.05 if by_mix else min(0.16, 0.012 * math.ceil(len(reps) / 4) + 0.02))
+        nleg = 0 if not many else 3 if grouped else len(mixes) + 1 if by_mix else len(reps) if len(reps) <= 20 else 0
+        leg_h = 0.0 if not nleg else 0.012 * math.ceil(nleg / 3) + 0.035
         ph = top - bot - leg_h - 0.03
         ax = cur.add_axes([0.08, bot + leg_h + 0.03, 0.5, ph])
         seen = set()
@@ -574,11 +599,11 @@ def _pdf(run, batch, mask, reasons):
             xs = [p[0] for p in s["pts"]]
             ys = [p[1] for p in s["pts"]]
             if by_mix:
-                lab = groups_[i] if (m and groups_[i] not in seen) else None
+                lab = _short(groups_[i], 30) if (m and groups_[i] not in seen) else None
                 if m:
                     seen.add(groups_[i])
             else:
-                lab = rep["label"] + (f" ({_group(rep).lower()})" if grouped else "") + ("" if m else " (excluded)")
+                lab = _short(rep["label"], 30) + (f" ({_group(rep).lower()})" if grouped else "") + ("" if m else " (excluded)")
             ax.plot(xs, ys, lw=(1.1 if many else 1.4) if m else 0.9, ls="-" if m else "--", color=colr(i, rep) if m else GREY, label=lab)
         if by_mix and any(not m for m in mask):
             ax.plot([], [], ls="--", color=GREY, lw=0.9, label="Excluded")
@@ -587,7 +612,12 @@ def _pdf(run, batch, mask, reasons):
         ax.set_ylim(bottom=0)
         ax.set_xlim(left=0)
         if many:
-            ax.legend(fontsize=6.5, frameon=False, ncol=4, loc="upper left", bbox_to_anchor=(0, -0.14), borderaxespad=0)
+            hs, ls = ax.get_legend_handles_labels()
+            if grouped:
+                hs = [plt.Line2D([], [], color=c, ls=q) for c, q in ((DRY_C, "-"), (COND_C, "-"), (GREY, "--"))]
+                ls = ["Dry", "Conditioned", "Excluded"]
+            if nleg:
+                ax.legend(hs, ls, fontsize=6.5, frameon=False, ncol=3, loc="upper left", bbox_to_anchor=(0, -0.04 / ph), borderaxespad=0)
         else:
             ax.legend(fontsize=7, frameon=False)
         ax.set_title("Load curves" + (", coloured by mix" if by_mix else "") + ". Grey dashed: excluded.", fontsize=8, loc="left")
@@ -603,10 +633,18 @@ def _pdf(run, batch, mask, reasons):
                     ax2.axhline(sm[g]["mean"], color=c, lw=1, ls="--")
         elif inc:
             ax2.axhline(np.mean(inc), color=NAVY, lw=1)
-        ax2.set_xticks(range(len(vals)))
-        short = [r["label"].split("·")[-1].strip()[-10:] for r in reps]
-        ax2.set_xticklabels(short, rotation=90 if len(reps) > 8 else 45, fontsize=7 if len(reps) <= 12 else 5.5)
-        ax2.set_title(f"{SHORT.get(ik, ik)} by replicate. Line: included mean." if not grouped else "St kPa. Navy dry, orange conditioned. Lines: S1, S2.", fontsize=8, loc="left")
+        if by_mix and len(reps) > 16:  # one tick per mix, in the middle of its bars
+            at = [[i for i, g in enumerate(groups_) if g == mx] for mx in mixes]
+            ax2.set_xticks([float(np.mean(q)) for q in at])
+            ax2.set_xticklabels([_short(mx, 14) for mx in mixes], rotation=90, fontsize=6.5)
+        elif len(reps) > 30:
+            ax2.set_xticks([])
+            ax2.set_xlabel("Replicates, in table order", fontsize=7)
+        else:
+            ax2.set_xticks(range(len(vals)))
+            short = [r["label"].split("·")[-1].strip()[-10:] for r in reps]
+            ax2.set_xticklabels(short, rotation=90 if len(reps) > 8 else 45, fontsize=7 if len(reps) <= 12 else 5.5)
+        ax2.set_title(f"{SHORT.get(ik, ik)} by replicate. Line: included mean." if not grouped else "St (kPa). Lines: S1, S2", fontsize=8, loc="left")
 
         # one page per replicate
         for i, (rep, m, why) in enumerate(zip(reps, mask, reasons)):

@@ -11,7 +11,7 @@ import numpy as np
 import core
 import hwtt
 import specs
-from report import NAVY, ORANGE, GREY, PAL, VERSION, _batch_rows, _fmt, _num, _plain, _slug, _wrap
+from report import NAVY, ORANGE, GREY, PAL, MIXPAL, _mixes, VERSION, _batch_rows, _fmt, _num, _plain, _short, _slug, _wrap
 
 SPEC = specs.TESTS["hwtt"]
 OUT = {o["key"]: o for o in SPEC["outputs"]}
@@ -283,23 +283,23 @@ def _pdf(run, batch, mask, reasons):
     import matplotlib.pyplot as plt
     from matplotlib.backends.backend_pdf import PdfPages
 
-    plt.rcParams.update({"font.size": 8.5, "font.family": "DejaVu Sans", "axes.edgecolor": "#4A4A47",
+    plt.rcParams.update({"figure.max_open_warning": 0, "font.size": 8.5, "font.family": "DejaVu Sans", "axes.edgecolor": "#4A4A47",
                          "axes.labelcolor": "#1C1C1A", "xtick.color": "#4A4A47", "ytick.color": "#4A4A47"})
     reps = run["reps"]
     st = run["settings"]
-    pages = 2 + len(reps)
+    figs = []  # page numbers are written once the page count is known
     bio = io.BytesIO()
     W, H = 8.5, 11
     stamp = _dt.date.today().isoformat()
     limit = st.get("rut_limit", 12.5)
 
     def frame(fig, page, title, sub):
+        figs.append(fig)
         fig.text(0.07, 0.955, title, fontsize=15, weight="bold", color=NAVY)
         fig.text(0.07, 0.935, sub, fontsize=9, color="#4A4A47")
         fig.add_artist(plt.Line2D([0.07, 0.93], [0.925, 0.925], color=ORANGE, lw=2))
         fig.text(0.07, 0.03, "Mix Test Analyzer v" + VERSION + " · akashto.com/mix-test-analyzer · Check results against the standard before use.",
                  fontsize=7, color="#6A6862")
-        fig.text(0.93, 0.03, f"Page {page} of {pages}", fontsize=7, color="#6A6862", ha="right")
 
     def table(fig, x, y, rows, widths, size=8, bold_first=True, line=0.017):
         for i, row in enumerate(rows):
@@ -344,8 +344,23 @@ def _pdf(run, batch, mask, reasons):
         trows = [heads]
         for rep, m, why in zip(reps, mask, reasons):
             o = rep["res"]["outputs"]
-            trows.append([rep["label"][:18]] + [_fmt(o.get(k), OUT[k]["dp"]) for k in keys] + ["Included" if m else ("Excluded · " + why)[:24]])
-        y = table(fig, 0.07, y - 0.022, trows, [0.13, 0.09, 0.1, 0.08, 0.08, 0.08, 0.07, 0.07, 0.16])
+            trows.append([_short(rep["label"], 19)] + [_fmt(o.get(k), OUT[k]["dp"]) for k in keys] + ["Included" if m else ("Excluded · " + why)[:24]])
+        wcol = [0.145, 0.085, 0.095, 0.075, 0.08, 0.08, 0.07, 0.07, 0.16]
+        body, LINE = trows[1:], 0.017
+
+        def more(sub):
+            """Start another summary page and return its top."""
+            f = plt.figure(figsize=(W, H))
+            frame(f, 0, "HWTT summary report", sub)
+            return f, 0.9
+        n = max(1, int((y - 0.022 - 0.09) / LINE) - 1)
+        y = table(fig, 0.07, y - 0.022, [heads] + body[:n], wcol)
+        done = n
+        while done < len(body):
+            fig, y = more("Results by wheel, continued")
+            n = int((0.9 - 0.022 - 0.09) / LINE) - 1
+            y = table(fig, 0.07, y - 0.005, [heads] + body[done:done + n], wcol)
+            done += n
         fig.text(0.07, y - 0.004, f"CS and SS in mm/1,000 passes. Rut limit {limit:g} mm. SIP: Francken tangents (NCAT).", fontsize=7, color="#6A6862")
         y -= 0.03
         rc = (run.get("extra") or {}).get("replicates")
@@ -358,27 +373,57 @@ def _pdf(run, batch, mask, reasons):
             y -= 0.03
         warn = [(rep["label"], w) for rep in reps for w in rep["res"]["warnings"]]
         if warn:
+            if y < 0.3 and len(reps) > 4:
+                fig, y = more("Warnings and curves")
             fig.text(0.07, y, "Warnings", weight="bold", color=NAVY, fontsize=10)
             y -= 0.02
             for lab, w in warn[:8]:
                 for k, ln in enumerate(_wrap(f"{lab}: {_plain(w)}", 120)):
                     fig.text(0.07, y, ln, fontsize=7.5, color="#8A2E0A")
                     y -= 0.015
+            if len(warn) > 8:
+                fig.text(0.07, y, f"{len(warn) - 8} more on the wheel pages.", fontsize=7.5, color="#8A2E0A")
+                y -= 0.015
             y -= 0.01
-        ax = fig.add_axes([0.11, 0.08, 0.82, max(0.16, y - 0.12)])
+        many = len(reps) > 6
+        groups_ = _mixes([r["label"] for r in reps]) if many else None
+        mixes = list(dict.fromkeys(groups_)) if groups_ else []
+        if len(mixes) > 20:
+            mixes = []
+        tab = [matplotlib.colors.to_hex(c) for c in matplotlib.colormaps["tab20"].colors]
+        nleg = (len(mixes) + 1 if mixes else len(reps) if len(reps) <= 20 else 0) if many else 0
+        leg_h = 0.012 * math.ceil(nleg / 3) + 0.03 if nleg else 0
+        if y - 0.12 - leg_h < (0.3 if many else 0.16) and (many or y < 0.24):
+            fig, y = more("Curves")
+        bot = 0.08 + leg_h
+        ph = max(0.16, y - 0.04 - bot)
+        if many:
+            bot, ph = y - 0.04 - min(ph, 0.5), min(ph, 0.5)
+        ax = fig.add_axes([0.11, bot, 0.82, ph])
+        seen = set()
         xmax = 0
         for i, (rep, m) in enumerate(zip(reps, mask)):
             c = rep["res"]["cols"]
             xmax = max(xmax, float(c["N"][-1]))
-            ax.plot(c["N"], c["rd"], lw=1.4 if m else 0.9, ls="-" if m else "--", color=PAL[i % len(PAL)] if m else GREY,
-                    label=rep["label"] + ("" if m else " (excluded)"))
+            if mixes:
+                k = mixes.index(groups_[i])
+                col = MIXPAL[k] if len(mixes) <= 8 else tab[k]
+                lab = _short(groups_[i], 34) if m and groups_[i] not in seen else None
+                seen.add(groups_[i] if m else None)
+            else:
+                col = PAL[i % len(PAL)] if not many else tab[i % 20]
+                lab = _short(rep["label"], 34) + ("" if m else " (excluded)")
+            ax.plot(c["N"], c["rd"], lw=(1.1 if many else 1.4) if m else 0.9, ls="-" if m else "--", color=col if m else GREY, label=lab)
+        if mixes and not all(mask):
+            ax.plot([], [], ls="--", color=GREY, lw=0.9, label="Excluded")
         if limit:
             ax.axhline(limit, color="#B03A2E", lw=0.8, ls=":")
         rut_axes(ax, xmax, max(float(np.nanmax(r["res"]["cols"]["rd"])) for r in reps))
-        ax.legend(frameon=False, fontsize=7.5, loc="upper right")
-        ax.set_title("Rut depth vs. passes", fontsize=9, loc="left")
-        pdf.savefig(fig)
-        plt.close(fig)
+        if not many:
+            ax.legend(frameon=False, fontsize=7.5, loc="upper right")
+        elif nleg:
+            ax.legend(frameon=False, fontsize=6.5, ncol=3, loc="upper left", bbox_to_anchor=(0, -0.045 / ph), borderaxespad=0)
+        ax.set_title("Rut depth vs. passes" + (", coloured by mix" if mixes else ""), fontsize=9, loc="left")
 
         for i, (rep, m, why) in enumerate(zip(reps, mask, reasons)):
             res = rep["res"]
@@ -461,11 +506,9 @@ def _pdf(run, batch, mask, reasons):
                         break
                     fig.text(0.56, yn, ln, fontsize=6.8, color="#8A2E0A" if kind == "Warning" else "#4A4A47")
                     yn -= 0.0125
-            pdf.savefig(fig)
-            plt.close(fig)
 
         fig = plt.figure(figsize=(W, H))
-        frame(fig, pages, "Methods and references", "HWTT · AASHTO T 324-23")
+        frame(fig, 0, "Methods and references", "HWTT · AASHTO T 324-23")
         y = 0.9
         for para in METHODS + [OTHER_NOTE]:
             for ln in _wrap(para, 118):
@@ -480,8 +523,10 @@ def _pdf(run, batch, mask, reasons):
                 fig.text(0.07, y, ln, fontsize=7.5)
                 y -= 0.014
             y -= 0.006
-        pdf.savefig(fig)
-        plt.close(fig)
+        for k, fg in enumerate(figs, 1):
+            fg.text(0.93, 0.03, f"Page {k} of {len(figs)}", fontsize=7, color="#6A6862", ha="right")
+            pdf.savefig(fg)
+            plt.close(fg)
     return bio.getvalue()
 
 

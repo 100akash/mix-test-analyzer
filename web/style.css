@@ -315,8 +315,6 @@ body { min-height: 100vh; display: flex; flex-direction: column; }
 .tour-skip { background: none; border: 0; padding: 6px 2px; color: var(--navy); font: 500 14px var(--sans); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .tour-title { margin: 2px 0 4px; font: 700 20px/1.25 var(--display); color: var(--navy); text-transform: none; letter-spacing: 0; }
 .tour-text { margin: 0 0 14px; font-size: 15px; line-height: 1.45; text-wrap: balance; }
-.tour-box.busy .tour-text::before { content: ""; display: inline-block; width: 13px; height: 13px; margin: 0 8px -2px 0; border: 2px solid var(--navy-line); border-top-color: var(--navy); border-radius: 50%; animation: tourspin .8s linear infinite; }
-@keyframes tourspin { to { transform: rotate(360deg); } }
 .tour-row { display: flex; align-items: center; gap: 8px; }
 .tour-dots { display: flex; gap: 6px; flex: 1; }
 .tour-dots i { width: 9px; height: 9px; border-radius: 50%; background: var(--rule); }
@@ -330,7 +328,6 @@ body { min-height: 100vh; display: flex; flex-direction: column; }
 .tour-arrow.up { display: block; top: -6px; left: 34px; } .tour-arrow.dn { display: block; bottom: -6px; left: 34px; }
 .tour-arrow.lt { display: block; left: -6px; top: 26px; } .tour-arrow.rt { display: block; right: -6px; top: 26px; }
 @media (max-width: 719px) { .tour-box { width: calc(100vw - 24px); } }
-@media (prefers-reduced-motion: reduce) { .tour-box.busy .tour-text::before { animation: none; } }
 
 
 /* column step: the first rows of the file with a picker on each column */
@@ -373,3 +370,5 @@ body { min-height: 100vh; display: flex; flex-direction: column; }
 .quick li b { width: 12px; flex: none; } .quick .ok b { color: var(--ok); } .quick .bad, .quick .bad b { color: var(--bad); } .quick .note b { color: var(--warn); }
 @media (max-width: 1080px) { .mapgrid { grid-template-columns: minmax(0, 1fr); } .sheetside { order: -1; } .sheetside > svg { max-width: 560px; } }
 @media (max-width: 640px) { .maphead .btn { width: 100%; } .maphead .spacer { display: none; } .fmts button { padding: 9px 10px; } .fmts small { display: block; margin: 0; text-align: left; } .sheet th, .sheet td { padding: 5px 8px; } .pick .ro { min-width: 56px; } .pick select { padding: 4px 20px 4px 8px; background-position: right 7px center; } }
+.tcard[data-act] { cursor: pointer; }
+.tcard[data-act]:hover { border-color: var(--navy); }

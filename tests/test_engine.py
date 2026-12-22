@@ -487,3 +487,21 @@ def test_hwtt_reads_utf16_files():
         t = open(f, encoding="utf-8").read()
         for enc in ("utf-16", "utf-8-sig"):
             assert hwtt.sniff(hwtt._text(t.encode(enc))) in ("st_txt", "st_log")
+
+
+def test_many_mixes_in_one_batch():
+    import hwtt_report  # noqa: F401  shares the helpers below
+    import report
+    assert report._short("Dense graded 19 mm PG 76-22 with 20% RAP · R3", 22).endswith("· R3")
+    assert len(report._short("Dense graded 19 mm PG 76-22 with 20% RAP · R3", 22)) <= 22
+    assert report._mixes(["Mix A · R1", "Mix A · R2", "Mix B · R1", "Mix B · R2"]) == ["Mix A"] * 2 + ["Mix B"] * 2
+    assert report._mixes(["mixA_R1", "mixA_R2", "mixB_R1", "mixB_R2"]) == ["mixA"] * 2 + ["mixB"] * 2
+    assert report._mixes(["R1", "R2", "R3"]) is None and report._mixes(["Mix 1", "Mix 2"]) is None
+    F = payload(parse("idt")) * 8  # 48 replicates, 24 mixes
+    for i, f in enumerate(F):
+        f = F[i] = dict(f)
+        f["label"] = f"Mix {i // 2 + 1} · R{i % 2 + 1}"
+    r = call("run", {"test": "idt", "settings": {}, "files": F})
+    e = call("export", {"run": r["run"], "batch": {"mix": "All"}, "included": [True] * 48, "reasons": [""] * 48, "options": {"format": "csv"}})
+    names = zipfile.ZipFile(io.BytesIO(base64.b64decode(e["b64"]))).namelist()
+    assert len(names) == len(set(names)) == 51

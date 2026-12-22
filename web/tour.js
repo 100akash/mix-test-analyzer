@@ -1,6 +1,6 @@
 /* Walkthrough: dims the page, frames one part of it and says what to do there.
    Shared by the Mix Test Analyzer and Bailey Design Trials.
-   Tour.start(steps, { label, onEnd }). A step is { target, title, text, next, busy, enter }.
+   Tour.start(steps, { label, onEnd, hold }). hold(true) asks the page to stop redrawing, hold(false) to redraw once. A step is { target, title, text, next, busy, enter }.
    enter() puts the page in the right state and may be async. target() returns the element to frame. */
 (function () {
   "use strict";
@@ -37,6 +37,7 @@
   function end(done) {
     if (!T) return;
     const t = T; T = null; t.watch.disconnect();
+    if (t.loading && t.opt.hold) t.opt.hold(false, true);
     [t.ui.block, t.ui.hole, t.ui.box].forEach((e) => e.remove());
     document.documentElement.classList.remove("tour-on");
     removeEventListener("resize", place); removeEventListener("scroll", place); document.removeEventListener("keydown", keys, true);
@@ -51,26 +52,30 @@
     e.preventDefault(); b[(k + (e.shiftKey ? -1 : 1) + b.length) % b.length].focus();
   }
 
+  // The page and the box stay as they are until the next step is ready. Then both change at once.
   async function show(i) {
     const me = T, s = T.steps[i], u = T.ui; if (!s || T.loading) return;
-    T.i = i; T.el = null; T.loading = true;
-    u.count.textContent = `${u.label}: Step ${i + 1} of ${T.steps.length}`;
-    u.h.textContent = s.title; u.next.textContent = s.next; u.back.hidden = i === 0;
-    u.dots.innerHTML = T.steps.map((_, k) => `<i class="${k === i ? "now" : k < i ? "past" : ""}"></i>`).join("");
-    u.next.disabled = u.back.disabled = true;
-    const slow = setTimeout(() => { if (T === me && T.loading) { u.p.textContent = s.busy || "One moment."; u.box.classList.add("busy"); place(); } }, 250);
-    let err = null;
-    try {
-      if (s.enter) await s.enter();
-      for (let k = 0; k < 40 && T === me; k++) { me.el = s.target(); if (me.el) break; await new Promise((r) => setTimeout(r, 75)); }
-      if (T === me && !me.el) err = new Error("This part of the page did not open.");
-    } catch (e) { err = e; }
+    const hold = (on) => { if (me.opt.hold) me.opt.hold(on); }, opening = T.i < 0;
+    T.loading = true; u.next.disabled = u.back.disabled = true;
+    if (opening) { u.count.textContent = u.label; u.h.textContent = s.title; u.next.textContent = s.next; u.back.hidden = true; place(); }
+    const slow = setTimeout(() => { if (T === me && T.loading) { u.next.textContent = "Loading…"; if (opening) { u.p.textContent = s.busy || "One moment."; place(); } } }, 200);
+    let err = null, found = null;
+    hold(true);
+    try { if (s.enter) await s.enter(); } catch (e) { err = e; }
     clearTimeout(slow);
     if (T !== me) return;
-    T.loading = false; u.box.classList.remove("busy"); u.next.disabled = u.back.disabled = false;
-    T.failed = !!err;
+    hold(false);
+    if (!err) {
+      for (let k = 0; k < 40 && T === me; k++) { found = s.target(); if (found) break; await new Promise((r) => setTimeout(r, 25)); }
+      if (T !== me) return;
+      if (!found) err = new Error("This part of the page did not open.");
+    }
+    T.i = i; T.el = found; T.loading = false; T.failed = !!err;
+    u.count.textContent = `${u.label}: Step ${i + 1} of ${T.steps.length}`;
+    u.h.textContent = s.title; u.next.textContent = err ? "Close" : s.next; u.back.hidden = i === 0 || !!err;
+    u.dots.innerHTML = T.steps.map((_, k) => `<i class="${k === i ? "now" : k < i ? "past" : ""}"></i>`).join("");
     u.p.textContent = err ? `The tour stopped here. ${err.message}` : s.text;
-    if (err) { u.next.textContent = "Close"; u.back.hidden = true; }
+    u.next.disabled = u.back.disabled = false;
     aim(); place(); u.next.focus({ preventScroll: true });
   }
 

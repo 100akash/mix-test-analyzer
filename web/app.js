@@ -125,7 +125,7 @@
   const mark = (st) => `<i class="si ${st}" title="${STATE_TITLE[st] || ""}" aria-label="${STATE_TITLE[st] || ""}"></i>`;
   function guide() {
     let txt = "", btn = "";
-    if (S.step === 1) { txt = `Pick the test you ran and record the temperature. Then continue.`; btn = `<button class="btn primary small" data-go="2">Continue to upload</button>`; }
+    if (S.step === 1) { txt = S.files.length ? "Your files are loaded. Select a test to go back to them." : "Set the temperature, then select your test. The upload page opens next."; }
     else if (S.step === 2) {
       const gs = groups(), open = gs.findIndex(([s]) => !S.confirmed[s]);
       const bad = S.files.filter((f) => { const c = S.checks[f.id]; return c && checkBad(c); }).length;
@@ -167,7 +167,9 @@
     if (n === 3) refreshPreview();
   }
   const footer = () => "";  // the footer is static in index.html
+  let frozen = false;  // the walkthrough holds the page still while it prepares the next step
   function render() {
+    if (frozen) return;
     renderSteps();
     const f = [null, viewTest, viewUpload, viewProcess, viewResults][S.step];
     app.innerHTML = guide() + f() + footer();
@@ -184,8 +186,8 @@
     const cards = order.map((k) => {
       const t = S.specs[k], cur = k === S.test;
       const outs = [...new Set(t.outputs.filter((o) => o.main).map((o) => o.label))].join(", ");
-      return `<article class="tcard" ${cur ? 'aria-current="true"' : ""}>
-        ${cur ? '<span class="tag">Selected</span>' : ""}
+      return `<article class="tcard" data-act="pick" data-k="${k}" ${cur && (S.seen || 1) > 1 || cur && window.Tour && Tour.active() ? 'aria-current="true"' : ""}>
+        ${cur && (S.seen || 1) > 1 ? '<span class="tag">Selected</span>' : ""}
         <div class="art">${ART[k] || ""}</div>
         <h3>${esc(t.name)}</h3>
         <span class="std">${t.standard} · ${esc(t.geometry)}</span>
@@ -193,7 +195,7 @@
         <p class="small muted">Outputs: ${t.grouped ? "TSR, with dry and conditioned strengths S<sub>1</sub> and S<sub>2</sub>." : outs + (k === "idealct" ? ", plus N<sub>flex</sub>." : ".")}</p>
         <span class="small" style="color:var(--navy)"><strong>Needs:</strong> ${needsText(t)}</span>
         <span class="small muted oneline" title="${esc(t.temp_note)}">${esc(t.temp_note)}</span>
-        <button class="btn${cur ? " navy" : ""}" data-act="pick" data-k="${k}">${cur ? "Selected" : "Select"}</button>
+        <button class="btn${cur && (S.seen || 1) > 1 ? " navy" : ""}" data-act="pick" data-k="${k}" aria-label="Select ${esc(t.name)} and go to upload">Select</button>
       </article>`;
     }).join("") + (S.soon[S.domain] || []).map((x) => `<article class="tcard soon" aria-disabled="true">
         <span class="tag">Coming soon</span>
@@ -211,9 +213,7 @@
           <div class="seg" role="group" aria-label="Temperature unit"><button data-act="tunit" data-u="C" aria-pressed="${S.tempUnit === "C"}">°C</button><button data-act="tunit" data-u="F" aria-pressed="${S.tempUnit === "F"}">°F</button></div>
           <span class="small muted">Typing a temperature that is clearly low, intermediate or high picks that range. The temperature is recorded in the report.</span></div>
       </section>
-      <section class="tests">${cards}</section>
-      <div class="foot"><span>Selected: <strong>${esc(sp.name)}</strong> at ${esc(S.temp || "–")} °${S.tempUnit}</span>
-        <button class="btn primary" data-go="2">Continue to upload</button></div>`;
+      <section class="tests">${cards}</section>`;
   }
   // Temperature ranges: key, label, usual temperature (°C), drawn from/to (°C) on the scale.
   const DOMAINS = [["low", "Low", -12, -40, 5], ["service", "Intermediate", 25, 5, 35], ["high", "High", 50, 35, 70]];
@@ -921,7 +921,31 @@
         <div>${chart}<p class="small muted">${G ? "Bars: TSR of each batch, from its included specimens." : `Bars: mean ${esc(idx.label.replace(/<[^>]+>/g, ""))}. Whiskers: ± 1 SD. Dots: replicates. Hollow dots were excluded.`}</p></div>
       </div>${otherLine}</section>`;
   }
+  // One row per item, for more items than fit side by side. The names stay readable at any count.
+  function rowsSVG(items, o, aria) {
+    const W = 420, rh = items.length > 24 ? 18 : 24, L = 128, R = 46, T = 6, B = 22, H = T + B + rh * items.length;
+    let max = 0;
+    items.forEach((it) => { [it.m + (it.sd || 0), ...it.pts.map((p) => p.v)].forEach((v) => { if (fin(v)) max = Math.max(max, v); }); });
+    const xt = niceTicks(max * 1.02, 4), X1 = xt[xt.length - 1] || 1, sx = (v) => L + (v / X1) * (W - L - R);
+    const cut = (s) => { s = String(s); if (s.length <= 20) return s; const k = s.lastIndexOf(" · "); const t = k > 0 && s.length - k < 14 ? s.slice(k) : s.slice(-4); return s.slice(0, 19 - t.length).trimEnd() + "…" + t; };
+    let g = "";
+    xt.forEach((v) => (g += `<line class="grid" x1="${sx(v)}" x2="${sx(v)}" y1="${T}" y2="${H - B}"/><text x="${sx(v)}" y="${H - B + 15}" text-anchor="middle">${+v.toFixed(3)}</text>`));
+    items.forEach((it, k) => {
+      const y = T + k * rh + rh / 2, h = rh * 0.62;
+      g += `<g><title>${esc(it.label)}: ${fmtOut(o, it.m)}</title><text x="${L - 6}" y="${y + 4}" text-anchor="end" style="${it.cur ? "font-weight:700;fill:#13294B" : "fill:#1C1C1A"}">${esc(cut(it.label))}</text>`;
+      if (fin(it.m)) {
+        g += `<rect x="${L}" y="${y - h / 2}" width="${sx(it.m) - L}" height="${h}" fill="${it.fill}"/>`;
+        if (it.sd != null) { const a = sx(Math.max(0, it.m - it.sd)), b = sx(it.m + it.sd); g += `<path d="M${a} ${y}H${b}M${a} ${y - 4}v8M${b} ${y - 4}v8" stroke="#13294B" stroke-width="1.4" fill="none"/>`; }
+      }
+      it.pts.forEach((p) => { if (fin(p.v)) g += `<circle cx="${sx(p.v).toFixed(1)}" cy="${y}" r="2.6" fill="${p.inc ? "#13294B" : "#FFF"}" stroke="${p.inc ? "#13294B" : "#9A968C"}" stroke-width="1.2"/>`; });
+      g += `<text x="${W - R + 6}" y="${y + 4}" style="fill:#1C1C1A;font-weight:600">${fmtOut(o, it.m)}</text></g>`;
+    });
+    if (fin(o.line)) g += `<line x1="${sx(o.line)}" x2="${sx(o.line)}" y1="${T}" y2="${H - B}" stroke="#13294B" stroke-width="2"/>`;
+    g += `<line class="ax" x1="${L}" x2="${L}" y1="${T}" y2="${H - B}"/>`;
+    return `<svg class="plot" viewBox="0 0 ${W} ${H}" role="img" aria-label="${aria}">${g}</svg>`;
+  }
   function compareSVG(items, o) {
+    if (items.length > 5) return rowsSVG(items.map((it) => ({ label: it.label, m: it.st.mean, sd: it.st.sd, pts: it.pts, cur: it.cur, fill: it.color || (it.cur ? "#FF5F05" : "#F7B48C") })), o, "Mean by batch");
     const W = 420, H = 250, L = 44, B = 46, T = 14, R = 8;
     let max = 0;
     items.forEach((it) => { if (fin(it.st.mean)) max = Math.max(max, it.st.mean + (it.st.sd || 0)); it.pts.forEach((p) => { if (fin(p.v)) max = Math.max(max, p.v); }); });
@@ -1266,6 +1290,10 @@
     return `<div class="legend">${items.join("")}</div>`;
   }
   function barSVG(items, o) {
+    if (items.length > 8) {
+      const m = stats(items.filter((i) => i.inc && fin(i.v)).map((i) => i.v)).mean;
+      return rowsSVG(items.map((i) => ({ label: i.label, m: i.v, sd: null, pts: [], fill: i.inc ? "#FF5F05" : "#C9C5BA" })), { ...o, line: m }, "Index by replicate");
+    }
     const W = 360, H = 230, L = 44, B = 46, T = 10, R = 8;
     const vals = items.map((i) => (fin(i.v) ? i.v : 0));
     const yt = niceTicks(Math.max(...vals, 0) * 1.1);
@@ -1465,7 +1493,7 @@
       const r = await API("run", { test: S.test, settings: S.settings, files: specimens().map(filePayload), drop: S.run ? [S.run.run] : [] });
       if (own !== session) { API("forget", { runs: [r.run] }).catch(() => {}); return; }
       S.run = r; S.manual = {}; S.reasons = {}; S.outlier = false; S.curveSel = "all"; S.exported = false;
-      S.busy = false; S.step = 4; S.seen = 4; render(); window.scrollTo(0, 0);
+      S.busy = false; S.step = 4; S.seen = 4; render(); if (!frozen) window.scrollTo(0, 0);
     } catch (e) { if (own !== session) return; S.busy = false; render(); toast(e.message, true); }
   }
   async function doExport() {
@@ -1527,7 +1555,7 @@
     if (t.dataset.go) return go(+t.dataset.go);
     const a = t.dataset.act;
     if (a === "domain") { setDomain(t.dataset.d); render(); }
-    else if (a === "pick") { if (S.test !== t.dataset.k) { S.test = t.dataset.k; resetForTest(); } render(); }
+    else if (a === "pick") { if (S.test !== t.dataset.k) { S.test = t.dataset.k; resetForTest(); } go(2); }
     else if (a === "tunit") {
       const u = t.dataset.u, v = parseFloat(S.temp);
       if (u !== S.tempUnit && isFinite(v)) S.temp = (u === "F" ? v * 9 / 5 + 32 : (v - 32) * 5 / 9).toFixed(1);
@@ -1535,7 +1563,7 @@
     }
     else if (a === "examples") loadExamples();
     else if (a === "group") { S.active = t.dataset.sig; render(); }
-    else if (a === "gconfirm") { S.active = t.dataset.sig; render(); const m = app.querySelector('[data-act="confirm"]'); if (m) document.getElementById("mapcard").scrollIntoView({ behavior: "smooth", block: "start" }); }
+    else if (a === "gconfirm") { S.active = t.dataset.sig; render(); const m = app.querySelector('[data-act="confirm"]'); if (m) document.getElementById("mapcard").scrollIntoView({ block: "start" }); }
     else if (a === "rmfile") { e.stopPropagation(); removeFiles([t.dataset.id]); }
     else if (a === "rmwheel") { const w = S.wheels.find((x) => x.curve === t.dataset.id); removeFiles([t.dataset.id, w && w.log].filter((x, i, arr) => x && arr.indexOf(x) === i)); }
     else if (a === "showtemp") { S.showTemp = !S.showTemp; render(); }
@@ -1698,7 +1726,7 @@
     const at = (n) => { S.step = n; S.seen = Math.max(S.seen, n); render(); };
     const confirmAll = (v) => groups().forEach(([sig]) => (S.confirmed[sig] = v));
     Tour.start([
-      { title: "Pick your test", text: "Choose the test you ran. Each card lists what the test needs.", next: "Next: Files",
+      { title: "Pick your test", text: "Click the test you ran. The upload page opens right away.", next: "Next: Files",
         enter: () => at(1), target: () => app.querySelector('.tcard[aria-current="true"]') },
       { title: "Add your files", text: "One file per specimen. This tour uses four example files.", next: "Next: Columns", busy: "Loading four example files.",
         enter: async () => { if (!S.files.length) { await loadExamples(); if (!S.files.length) throw new Error("The example files did not load. Check your connection and try again."); } confirmAll(false); at(2); },
@@ -1711,6 +1739,7 @@
         enter: async () => { specimens().forEach((f) => acceptDefaults(f.id)); if (!S.run) await doRun(); if (!S.run) throw new Error("The example did not run. Reload the page and try again."); at(4); },
         target: () => app.querySelector(".tiles") },
     ], {
+      hold: (on, quiet) => { frozen = on; if (!on && !quiet) render(); },
       onEnd: () => {
         Tour.mark(TOUR_KEY); session++;
         clearTimeout(pvTimer); refreshPreview.t = (refreshPreview.t || 0) + 1;
