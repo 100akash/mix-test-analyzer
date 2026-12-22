@@ -50,7 +50,7 @@ self.onmessage = async (e) => {
   const { id, path, body, xlsx } = e.data;
   try {
     const handle = await ready;
-    await need((NEEDS[path] || []).concat(path === "parse" && xlsx ? ["openpyxl"] : []));
+    await need((NEEDS[path] || []).concat((path === "parse" || path === "restore") && xlsx ? ["openpyxl"] : []));
     self.postMessage({ id, out: handle(path, body || "") });
   } catch (err) {
     self.postMessage({ id, out: JSON.stringify({ ok: false, error: "The calculation engine did not load. " + (err && err.message ? err.message : err) }) });

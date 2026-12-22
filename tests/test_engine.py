@@ -571,3 +571,28 @@ def test_results_file_round_trip():
         assert rows[1][1:at] == rows[2][1:at] and rows[1][at] == 0  # the same mix gives the same row either way
     bad = call("open_results", {"files": [{"name": n, "b64": base64.b64encode(t).decode()} for n, t in (("x.json", b"hi"), ("old.json", b'{"tool": "Mix Test Analyzer v0.4"}'), ("y.zip", b"PK\x03\x04"))]})["files"]
     assert all(f["error"] for f in bad) and "older version" in bad[1]["error"]
+
+
+def test_restore_brings_a_download_back():
+    F = parse("tsr", "MixA")
+    files = _tsr_payload(F, {"D1": {"av": 7.1}})
+    files.append({"id": "t1", "typed": True, "peak": "21.0", "peak_unit": "kn", "label": "C4", "dims": {"t": 95.0, "D": 150.0, "cond": True}})
+    r = call("run", {"test": "tsr", "settings": {"tsr_std": "d4867"}, "files": files})
+    e = call("export", {"mixes": [{"run": r["run"], "included": [True] * 7, "reasons": [""] * 7, "dim_mode": "ind", "batch": {"mix": "Mix A", "color": "#0072B2"}}], "options": {"format": "csv"}})
+    d = call("restore", {"b64": e["b64"]})
+    m = d["mixes"][0]
+    assert d["test"] == "tsr" and len(d["files"]) == 6 and m["dim_mode"] == "ind" and m["details"]["color"] == "#0072B2"
+    again = []
+    for s in m["specimens"]:
+        if s["typed_peak"]:
+            again.append({"id": "t9", "typed": True, "peak": s["typed_peak"]["value"], "peak_unit": s["typed_peak"]["unit"], "label": s["name"], "dims": s["dimensions_given"]})
+        else:
+            again.append({"id": d["files"][s["data"]]["id"], "roles": s["columns"]["roles"], "units": s["columns"]["units"], "label": s["name"], "dims": s["dimensions_given"]})
+    q = call("run", {"test": "tsr", "settings": m["settings"], "files": again})
+    assert [x["outputs"] for x in q["replicates"]] == [x["outputs"] for x in r["replicates"]]
+    assert [x["cond"] for x in q["replicates"]] == [x["cond"] for x in r["replicates"]]
+    # a results file without its test files can only be compared
+    j = json.loads(zipfile.ZipFile(io.BytesIO(base64.b64decode(e["b64"]))).read("Project_TSR_MixA_results.json"))
+    j["files"] = []
+    bad = json.loads(routes.handle_json("restore", json.dumps({"b64": base64.b64encode(json.dumps(j).encode()).decode()})))
+    assert not bad["ok"] and "only be used in Compare" in bad["error"]

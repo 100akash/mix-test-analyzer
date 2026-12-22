@@ -55,7 +55,7 @@ def pack(items, files, version):
                        "columns": rep.get("mapping"), "conditioned": rep.get("cond"), "typed_peak": res.get("peak_in"),
                        "dimensions": res.get("dims") or rep.get("dims"), "dimensions_given": rep.get("raw_dims"), "readings": typed_in,
                        "included": m, "reason": "" if m else w, "results": res["outputs"], "warnings": [report._plain(x) for x in res["warnings"]]})
-        mixes.append({"id": it.get("uid"), "name": b.pop("mix", None) or "Mix", "details": b, "settings": run["settings"], "specimens": sp})
+        mixes.append({"id": it.get("uid"), "name": b.pop("mix", None) or "Mix", "details": b, "settings": run["settings"], "dim_mode": it.get("dim_mode"), "specimens": sp})
     out = {"format": FORMAT, "schema": SCHEMA, "tool": f"Mix Test Analyzer v{version}", "test": run0["test"],
            "standard": "AASHTO T 324-23" if run0["test"] == "hwtt" else report._std_plain(spec, run0["settings"]), "mixes": mixes, "files": data}
     return json.dumps(core.clean(out), indent=1, ensure_ascii=False)
@@ -79,8 +79,8 @@ def _num(v):
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
 
 
-def open_results(name, raw):
-    """Mixes of a results file, without the original test files. Only known outputs are passed on."""
+def _load(raw):
+    """The results file as a dict, from the JSON or from the zip that holds it."""
     if raw[:2] == b"PK":
         try:
             with zipfile.ZipFile(io.BytesIO(raw)) as z:
@@ -90,7 +90,35 @@ def open_results(name, raw):
                 raw = z.read(js[0])
         except zipfile.BadZipFile:
             raise ValueError("This zip could not be opened.")
-    d = _read(raw)
+    return _read(raw)
+
+
+def unpack(raw):
+    """Everything needed to process a results file again: its test files as (name, bytes) and what was entered."""
+    d = _load(raw)
+    files = []
+    for f in d.get("files") or []:
+        try:
+            files.append((str(f["name"]), gzip.decompress(base64.b64decode(f["gzip_base64"]))))
+        except Exception:
+            raise ValueError("The test files inside this results file could not be read. The file may be damaged.")
+    mixes = []
+    for m in d["mixes"]:
+        sp = [{k: s.get(k) for k in ("name", "data", "log_data", "columns", "conditioned", "typed_peak", "dimensions_given", "readings", "included", "reason")}
+              for s in m.get("specimens") or []]
+        for s in sp:
+            if s["typed_peak"] is None and not (isinstance(s["data"], int) and 0 <= s["data"] < len(files)):
+                raise ValueError("This results file does not hold the original test files, so it can only be used in Compare.")
+        if sp:
+            mixes.append({"name": str(m.get("name") or "Mix"), "details": m.get("details") or {}, "settings": m.get("settings") or {}, "dim_mode": m.get("dim_mode"), "specimens": sp})
+    if not mixes:
+        raise ValueError("This results file holds no specimens.")
+    return {"test": d["test"], "files": files, "mixes": mixes}
+
+
+def open_results(name, raw):
+    """Mixes of a results file, without the original test files. Only known outputs are passed on."""
+    d = _load(raw)
     spec = specs.TESTS[d["test"]]
     keys = [o["key"] for o in spec["outputs"]]
     mixes = []

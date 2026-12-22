@@ -751,6 +751,17 @@ def r_open_results(body):
     return {"files": out}
 
 
+def r_restore(body):
+    """Bring a download back for processing: load its original test files and return what was entered."""
+    d = session.unpack(base64.b64decode(body["b64"]))
+    loaded = r_parse({"test": d["test"], "files": [{"name": n, "b64": base64.b64encode(b).decode("ascii")} for n, b in d["files"]]})["files"]
+    bad = next((f for f in loaded if f.get("error")), None)
+    if bad:
+        r_forget({"ids": [f["id"] for f in loaded if f.get("id")]})
+        raise ValueError(f"{bad['name']} in this results file could not be read. {bad['error']}")
+    return {"test": d["test"], "files": loaded, "mixes": d["mixes"]}
+
+
 def r_compare_export(body):
     """One workbook for the mixes in the comparison. They can come from runs in this session or from results files."""
     import report
@@ -765,7 +776,7 @@ def r_compare_export(body):
     return {"name": name, "b64": base64.b64encode(data).decode("ascii")}
 
 
-ROUTES = {"open_results": r_open_results, "compare_export": r_compare_export, "tests": r_tests, "parse": r_parse, "hwtt_group": r_hwtt_group, "hwtt_check": r_hwtt_check, "forget": r_forget, "check": r_check, "autounits": r_autounits, "preview": r_preview,
+ROUTES = {"open_results": r_open_results, "restore": r_restore, "compare_export": r_compare_export, "tests": r_tests, "parse": r_parse, "hwtt_group": r_hwtt_group, "hwtt_check": r_hwtt_check, "forget": r_forget, "check": r_check, "autounits": r_autounits, "preview": r_preview,
           "run": r_run, "export": r_export}
 
 

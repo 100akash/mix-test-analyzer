@@ -859,6 +859,7 @@ def batch_xlsx(items, compare=None):
     compare: position of the reference mix. Adds where each mix comes from and its difference from the reference."""
     from openpyxl import Workbook
     from openpyxl.chart import BarChart, Reference
+    from openpyxl.chart.marker import DataPoint
     from openpyxl.styles import Alignment, Font
     from openpyxl.utils import get_column_letter
 
@@ -956,6 +957,12 @@ def batch_xlsx(items, compare=None):
         ch.add_data(Reference(ws, min_col=col, min_row=2, max_row=1 + len(items)))
         ch.set_categories(Reference(ws, min_col=1, min_row=2, max_row=1 + len(items)))
         ch.series[0].graphicalProperties.solidFill = ORANGE.lstrip("#")
+        for k, (_, it) in enumerate(items):  # the color picked for each mix on the page
+            c = str((it.get("batch") or {}).get("color") or "")
+            if re.fullmatch(r"#[0-9A-Fa-f]{6}", c):
+                pt = DataPoint(idx=k)
+                pt.graphicalProperties.solidFill = c.lstrip("#")
+                ch.series[0].dPt.append(pt)
         ch.x_axis.scaling.orientation = "maxMin"
         ch.x_axis.delete = ch.y_axis.delete = False
         ch.y_axis.scaling.min = 0

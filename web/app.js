@@ -21,7 +21,7 @@
     no: 1, nextNo: 2, exported: false, batches: [],  // batches: earlier batches kept for comparison this session
     wheels: [], hw: {}, showHold: false,  // column step: rows before the test unfolded
     mixes: [], mixOf: {}, mixRuns: {}, mixSel: null, mixNo: 1, oneMix: false, picked: [],  // files sorted into mixes. Each mix has its own run. S.run is the mix on screen.
-    uid: null, added: [], cmpTest: null, cmpRef: null, cmpKey: null,  // comparison: mixes from results files, the reference mix, the result shown
+    keepOut: {}, uid: null, added: [], cmpTest: null, cmpRef: null, cmpKey: null,  // comparison: mixes from results files, the reference mix, the result shown
     showTemp: false, profSel: null,  // HWTT: files grouped into wheels, and upload checks per wheel
   };
   const spec = () => S.specs[S.test];
@@ -47,6 +47,8 @@
   /* ------------------------------------------------------------ mixes */
   const MIX_COLORS = ["#13294B", "#FF5F05", "#1B6B3A", "#7A1F1F", "#1F7A8C", "#B8860B", "#6A3D9A", "#8C564B"];
   const mixColor = (i) => MIX_COLORS[i % MIX_COLORS.length];
+  const isHex = (c) => /^#[0-9a-f]{6}$/i.test(String(c || ""));
+  const colorOf = (m, i) => (m && isHex(m.color) ? m.color : mixColor(i));  // the color picked in Compare, else one from the list
   const mixName = (m, b = S) => (m && String(m.name).trim()) || `Mix ${Math.max(0, b.mixes.indexOf(m)) + 1}`;
   const usedMixes = (b = S) => { const n = new Set(Object.values(b.mixOf)); return b.mixes.filter((m) => n.has(m.id)); };
   const inMix = (m) => specimens().filter((f) => S.mixOf[f.id] === m.id);
@@ -105,7 +107,7 @@
     }).filter(Boolean);
   }
   const runIds = (b = S) => mixViews(b).map((v) => v.run.run);
-  const batchOf = (m, b = S) => ({ ...b.batch, mix: m ? mixName(m, b) : "", vma: m ? m.vma : "", nmas: m ? m.nmas : "", binder: m ? m.binder : "", pg: m ? m.pg : "" });
+  const batchOf = (m, b = S) => ({ ...b.batch, mix: m ? mixName(m, b) : "", vma: m ? m.vma : "", nmas: m ? m.nmas : "", binder: m ? m.binder : "", pg: m ? m.pg : "", ...(m && isHex(m.color) ? { color: m.color } : {}) });
   function mixesCard() {
     const all = specimens(); if (!all.length) return "";
     const logs = {}; if (isHW()) S.wheels.forEach((w) => { if (w.log && w.log !== w.curve) logs[w.curve] = 1; });
@@ -114,7 +116,7 @@
     const names = S.mixes.map((m) => mixName(m).toLowerCase()), twice = names.some((x, i) => names.indexOf(x) !== i);
     const rows = S.mixes.map((m, i) => {
       const fs = inMix(m);
-      return `<div class="mixrow" data-mix="${m.id}"><label class="mixname"><i style="background:${mixColor(i)}"></i><input type="text" data-mixname="${m.id}" value="${esc(m.name)}" placeholder="Mix ${i + 1}" maxlength="60" aria-label="Name of mix ${i + 1}"></label>
+      return `<div class="mixrow" data-mix="${m.id}"><label class="mixname"><i style="background:${colorOf(m, i)}"></i><input type="text" data-mixname="${m.id}" value="${esc(m.name)}" placeholder="Mix ${i + 1}" maxlength="60" aria-label="Name of mix ${i + 1}"></label>
         <div class="mixfiles">${fs.map((f) => `<span class="mchip${sel.includes(f.id) ? " on" : ""}" draggable="true" data-chip="${esc(f.id)}"><button type="button" data-act="pickfile" data-id="${esc(f.id)}" aria-pressed="${sel.includes(f.id)}" title="Drag to another mix, or click to select">${esc(f.typed ? label(f) : stem(f.name))}${logs[f.id] ? " <small>+ log</small>" : ""}</button></span>`).join("") || '<span class="small muted">Empty. Drag files here.</span>'}</div>
         <span class="small muted mixn">${fs.length ? n(fs.length) : `<button class="x" type="button" data-act="rmmix" data-id="${m.id}" title="Remove this empty mix" aria-label="Remove ${esc(mixName(m))}">✕</button>`}</span></div>`;
     }).join("");
@@ -128,9 +130,9 @@
   }
   function mixTabs() {
     const v = mixViews(); if (v.length < 2) return "";
-    return `<div class="mixtabs" role="tablist" aria-label="Mix">${v.map((x) => { const bad = x.run.replicates.some((r) => r.error || (r.warnings && r.warnings.length)); return `<button role="tab" data-act="showmix" data-id="${x.mix.id}" aria-selected="${x.mix.id === S.mixSel}"><i style="background:${mixColor(S.mixes.indexOf(x.mix))}"></i>${esc(mixName(x.mix))}${bad ? '<span class="warn" title="Has warnings">!</span>' : ""}</button>`; }).join("")}</div>`;
+    return `<div class="mixtabs" role="tablist" aria-label="Mix">${v.map((x) => { const bad = x.run.replicates.some((r) => r.error || (r.warnings && r.warnings.length)); return `<button role="tab" data-act="showmix" data-id="${x.mix.id}" aria-selected="${x.mix.id === S.mixSel}"><i style="background:${colorOf(x.mix, S.mixes.indexOf(x.mix))}"></i>${esc(mixName(x.mix))}${bad ? '<span class="warn" title="Has warnings">!</span>' : ""}</button>`; }).join("")}</div>`;
   }
-  const mixHead = (f, i, list, cols) => (usedMixes().length > 1 && (!i || S.mixOf[list[i - 1].id] !== S.mixOf[f.id]) ? (() => { const m = S.mixes.find((x) => x.id === S.mixOf[f.id]); return `<tr class="mixsep"><td colspan="${cols}"><i style="background:${mixColor(S.mixes.indexOf(m))}"></i>${esc(mixName(m))}</td></tr>`; })() : "");
+  const mixHead = (f, i, list, cols) => (usedMixes().length > 1 && (!i || S.mixOf[list[i - 1].id] !== S.mixOf[f.id]) ? (() => { const m = S.mixes.find((x) => x.id === S.mixOf[f.id]); return `<tr class="mixsep"><td colspan="${cols}"><i style="background:${colorOf(m, S.mixes.indexOf(m))}"></i>${esc(mixName(m))}</td></tr>`; })() : "");
   // Batch details: one line for the batch, one row per mix.
   function detailsCard() {
     const b = S.batch, ms = usedMixes();
@@ -139,7 +141,7 @@
       <div class="fgrid4">${bf("project", "Project ID")}<label class="f">Test date<input type="date" data-batch="date" value="${esc(b.date)}"></label>
         <label class="f">Test temperature (°${S.tempUnit})<input type="text" inputmode="decimal" id="temp2" value="${esc(S.temp)}"></label></div>
       <div class="tblwrap"><table class="tbl mixinfo"><thead><tr><th>Mix</th><th>Design VMA (%)</th><th>NMAS (mm)</th><th>Binder content (%)</th><th>Binder PG</th></tr></thead><tbody>
-        ${ms.map((m) => `<tr><td><label class="mixname"><i style="background:${mixColor(S.mixes.indexOf(m))}"></i><input type="text" data-mixname="${m.id}" value="${esc(m.name)}" placeholder="${esc(mixName(m))}" maxlength="60" aria-label="Mix name"></label></td>${c(m, "vma", "Design VMA")}${c(m, "nmas", "NMAS")}${c(m, "binder", "Binder content")}${c(m, "pg", "Binder PG", "e.g. 64-22")}</tr>`).join("")}</tbody></table></div></section>`;
+        ${ms.map((m) => `<tr><td><label class="mixname"><i style="background:${colorOf(m, S.mixes.indexOf(m))}"></i><input type="text" data-mixname="${m.id}" value="${esc(m.name)}" placeholder="${esc(mixName(m))}" maxlength="60" aria-label="Mix name"></label></td>${c(m, "vma", "Design VMA")}${c(m, "nmas", "NMAS")}${c(m, "binder", "Binder content")}${c(m, "pg", "Binder PG", "e.g. 64-22")}</tr>`).join("")}</tbody></table></div></section>`;
   }
 
   /* ------------------------------------------------------------ helpers */
@@ -281,14 +283,39 @@
     if (n === 3) refreshPreview();
   }
   const footer = () => "";  // the footer is static in index.html
+  let pressing = false, waiting = false;
   let frozen = false;  // the walkthrough holds the page still while it prepares the next step
   function render() {
     if (frozen) return;
+    if (pressing) { waiting = true; return; }  // a redraw between press and release would lose the click
+    waiting = false;
     renderSteps();
     const f = [null, viewTest, viewUpload, viewProcess, viewResults, viewCompare][S.step];
+    const held = holdFocus();
     app.innerHTML = guide() + f() + footer();
+    held();
     after();
   }
+  // A redraw replaces every field. Put the cursor back in the same one, so typing can go on.
+  function holdFocus() {
+    const el = document.activeElement;
+    if (!el || !app.contains(el)) return () => {};
+    const same = (x) => x.tagName === el.tagName && x.id === el.id && JSON.stringify(x.dataset) === JSON.stringify(el.dataset);
+    if (!el.id && !Object.keys(el.dataset).length) return () => {};
+    const nth = [...app.querySelectorAll(el.tagName)].filter(same).indexOf(el);
+    let a = null, z = null; try { a = el.selectionStart; z = el.selectionEnd; } catch (e) { /* not a text field */ }
+    return () => {
+      const n = [...app.querySelectorAll(el.tagName)].filter(same)[nth]; if (!n) return;
+      n.focus({ preventScroll: true });
+      if (a != null) try { n.setSelectionRange(a, z); } catch (e) { /* not a text field */ }
+    };
+  }
+  // Redraw after a field was changed. Waits until the next field has the cursor and a click in progress has landed.
+  function softRender() { waiting = true; setTimeout(() => { if (waiting) render(); }, 0); }
+  const released = () => { if (!pressing) return; pressing = false; if (waiting) setTimeout(() => { if (waiting) render(); }, 30); };
+  addEventListener("pointerdown", () => { pressing = true; }, true);
+  ["pointerup", "pointercancel", "blur"].forEach((k) => addEventListener(k, (e) => { if (k !== "blur" || e.target === window) released(); }, true));
+  addEventListener("pointermove", (e) => { if (e.pointerType === "mouse" && !e.buttons) released(); }, true);  // released outside the window
   let afterFns = [];
   function after() { const fns = afterFns; afterFns = []; fns.forEach((fn) => fn()); }
 
@@ -426,8 +453,8 @@
       <div class="grid-side">
         <section class="card">
           <div class="drop" id="drop"><svg width="40" height="40" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M5 20h14" stroke="#13294B" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
-            <strong>${HW ? "Drop result files, profile logs, CSV or XLSX here" : "Drop CSV, TXT or XLSX files here"}</strong><span class="small muted">Select several at once.${HW ? " One wheel is one replicate." : ""}</span>
-            <div class="row"><label class="btn navy">Browse files<input type="file" id="fileinput" multiple accept=".csv,.txt,.tsv,.dat,.log,.xlsx,.xlsm" class="hidden"></label>
+            <strong>${HW ? "Drop result files, profile logs, CSV or XLSX here" : "Drop CSV, TXT or XLSX files here"}</strong><span class="small muted">Select several at once.${HW ? " One wheel is one replicate." : ""}</span><span class="small muted">Or drop the zip or <span class="mono">_results.json</span> from an earlier download. Files, names and dimensions all come back.</span>
+            <div class="row"><label class="btn navy">Browse files<input type="file" id="fileinput" multiple accept=".csv,.txt,.tsv,.dat,.log,.xlsx,.xlsm,.json,.zip" class="hidden"></label>
             ${EXAMPLES[S.test] ? `<button class="btn" data-act="examples">Load example files</button>` : ""}</div>
             <span class="small muted">${!EXAMPLES[S.test] ? "Example files for this test are coming soon." : HW ? "Example files are machine files with the test name, date and time removed: Mix A ran 20,000 passes, Mix B stopped early." : ["scb", "idt"].includes(S.test) ? "Example files are synthetic curves for two mixes." : isTSR() ? "Example files are lab records with names and dates removed: three dry and three conditioned specimens." : "Example files are lab records with names and dates removed. Two mixes, to show how they are sorted."}</span>
           </div>
@@ -947,12 +974,12 @@
   /* ------------------------------------------------------------ batches and comparison */
   // Everything that belongs to one batch. Test choice, settings and project carry over to the next batch.
   const BATCH_KEYS = ["no", "domain", "test", "temp", "tempUnit", "settings", "dimMode", "files", "active", "confirmed", "checks", "previewFile",
-    "dims", "labels", "batch", "run", "uid", "manual", "reasons", "outlier", "curveSel", "exp", "seen", "exported", "example", "cond", "typed", "wheels", "hw", "showTemp", "profSel", "mixes", "mixOf", "mixRuns", "mixSel", "oneMix"];
+    "dims", "labels", "batch", "run", "uid", "manual", "reasons", "outlier", "curveSel", "exp", "seen", "exported", "example", "cond", "typed", "wheels", "hw", "showTemp", "profSel", "mixes", "mixOf", "mixRuns", "mixSel", "oneMix", "keepOut"];
   function snapBatch() { const o = {}; BATCH_KEYS.forEach((k) => (o[k] = S[k])); return o; }
   function loadBatch(o) { BATCH_KEYS.forEach((k) => (S[k] = o[k])); S.preview = null; S.fileErrors = []; }
   const batchName = (b) => { if (b.mix) return mixName(b.mix, b); const m = usedMixes(b); return !m.length ? `Batch ${b.no}` : mixName(m[0], b) + (m.length > 1 ? ` and ${m.length - 1} more` : ""); };
   const exportButtons = (base) => { const n = mixViews().length; return `${n > 1 ? `<button class="btn" data-act="export1" ${S.busy ? "disabled" : ""}>Only ${esc(mixName(curMix()))}</button>` : ""}<button class="btn primary" data-act="export" ${S.busy ? "disabled" : ""}>${S.busy ? "Building files…" : n > 1 ? `Download all ${n} mixes (.zip)` : `Download ${esc(base)}.zip`}</button>`; };
-  const NO_MIXES = () => ({ mixes: [], mixOf: {}, mixRuns: {}, mixSel: null, oneMix: false, picked: [] });
+  const NO_MIXES = () => ({ mixes: [], mixOf: {}, mixRuns: {}, mixSel: null, oneMix: false, picked: [], keepOut: {} });
   function newBatch() {
     if (!S.run) return;
     const prev = snapBatch();
@@ -1055,7 +1082,7 @@
       const act = v.ext ? `<button class="x" type="button" data-act="rmadded" data-uid="${esc(v.uid)}" title="Remove this mix from the comparison" aria-label="Remove ${esc(mixName(v.mix, v))}">✕</button>`
         : v.idx < 0 ? `<button class="linkbtn" data-act="showmix" data-id="${v.mix.id}">Open</button>`
         : `<button class="linkbtn" data-act="openbatch" data-i="${v.idx}" data-mix="${v.mix.id}">Open</button> <button class="x" type="button" data-act="rmbatch" data-i="${v.idx}" data-mix="${v.mix.id}" title="Remove this mix from the session" aria-label="Remove ${esc(mixName(v.mix, v))}">✕</button>`;
-      return `<tr class="${v === ref ? "cur" : ""}"><td class="cmpname"><label class="mixname"><i style="background:${mixColor(k)}"></i><input type="text" data-cmpname="${esc(v.uid)}" value="${esc(v.mix.name)}" placeholder="${esc(mixName(v.mix, v))}" maxlength="60" aria-label="Mix name"></label>
+      return `<tr class="${v === ref ? "cur" : ""}"><td class="cmpname"><div class="mixname"><input type="color" class="swatch" data-cmpcolor="${esc(v.uid)}" value="${colorOf(v.mix, k)}" list="mixcolors" title="Pick a color" aria-label="Color of ${esc(mixName(v.mix, v))}"><input type="text" data-cmpname="${esc(v.uid)}" value="${esc(v.mix.name)}" placeholder="${esc(mixName(v.mix, v))}" maxlength="60" aria-label="Mix name"></div>
         <div class="small muted">${[from, cmpMode(v), v.temp !== "" && v.temp != null ? `${esc(v.temp)} °${esc(v.tempUnit)}` : "", v.batch.project ? esc(v.batch.project) : ""].filter(Boolean).join(" · ")}</div></td>
         <td class="n">${nI}${nI < nAll ? ` of ${nAll}` : ""}</td>${cells}<td class="n">${d}</td><td class="act">${act}</td></tr>`;
     }).join("");
@@ -1064,7 +1091,7 @@
     if (new Set(vs.map(cmpMode)).size > 1) diff.push("data mode (raw or fitted)");
     if (twoStd) diff.push("standard (TSR is a ratio in T 283 and a percent in D4867)");
     if (sp.grouped && new Set(vs.map((v) => v.run.settings.cond_label)).size > 1) diff.push("conditioning");
-    const chart = rowsSVG(vs.map((v, k) => { const st = cmpStat(v, o.key); return { label: mixName(v.mix, v), fill: mixColor(k), op: 0.4, cur: v === ref, m: st.mean, sd: st.sd, pts: cmpPoints(v, o.key) }; }), o, `${plain(o.label)} by mix`);
+    const chart = rowsSVG(vs.map((v, k) => { const st = cmpStat(v, o.key); return { label: mixName(v.mix, v), fill: colorOf(v.mix, k), dark: true, cur: v === ref, m: st.mean, sd: st.sd, pts: cmpPoints(v, o.key) }; }), o, `${plain(o.label)} by mix`);
     return `${head}
       ${tests.length > 1 ? `<div class="mixtabs" role="tablist" aria-label="Test">${tests.map((t) => `<button role="tab" data-act="cmptest" data-t="${t}" aria-selected="${t === test}">${esc(S.specs[t].name)}</button>`).join("")}</div>` : ""}
       <section class="card compare"><div class="row"><h3>${esc(sp.name)}: ${vs.length} mix${vs.length === 1 ? "" : "es"}</h3><span class="spacer"></span>
@@ -1073,7 +1100,7 @@
         ${diff.length ? `<div class="notice">These mixes differ in ${diff.join(" and ")}. Keep that in mind when you compare them.</div>` : ""}
         ${twice ? '<div class="notice">Some mixes have the same name. Rename them here so you can tell them apart.</div>' : ""}
         <div class="tblwrap"><table class="tbl cmp"><thead><tr><th>Mix</th><th class="n">n</th>${outs.map((x) => `<th class="n">${esc(S.short[x.key] || x.key)}</th>`).join("")}<th class="n">${esc((S.short[o.key] || o.key).split(" ")[0])} vs. reference</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-        <p class="small muted">Means of the included specimens. Rename a mix here if you need to.</p></section>
+        <p class="small muted">Means of the included specimens. Click a color dot to change it. Names can be changed here too.</p><datalist id="mixcolors">${MIX_COLORS.map((c) => `<option value="${c}"></option>`).join("")}</datalist></section>
       <div class="grid-side narrow">
         <section class="card"><div class="row"><h3>One result, all mixes</h3><span class="spacer"></span><label class="pickl">Result<select data-act="cmpkey">${outs.map((x) => `<option value="${esc(x.key)}" ${x === o ? "selected" : ""}>${esc(plain(x.label))}${x.unit ? ` (${esc(plain(x.unit))})` : ""}</option>`).join("")}</select></label></div>
           <div class="cmpchart">${chart}</div><p class="small muted">${sp.grouped && o.key === "TSR" ? "Bars: TSR of each mix, from its included specimens." : "Bars: mean. Whiskers: ± 1 SD. Dots: specimens. Hollow dots were excluded."}</p></section>
@@ -1093,7 +1120,7 @@
           const uid = String(m.id || `${f.name}#${k}`);
           if (have.has(uid)) { dup++; return; }
           have.add(uid); n++;
-          const d = m.details, mix = { id: "x" + uid, name: m.name }, manual = {}, reasons = {};
+          const d = m.details, mix = { id: "x" + uid, name: m.name, color: isHex(d.color) ? d.color : null }, manual = {}, reasons = {};
           const replicates = m.specimens.map((q, i) => { const id = `${uid}.${i}`; if (!q.included) { manual[id] = false; reasons[id] = q.reason; } return { id, label: q.label, file: q.file, cond: q.cond, dims: q.dims, outputs: q.outputs, warnings: q.warnings, notes: [] }; });
           S.added.push({ ext: true, uid, src: f.name, no: 1e6, test: f.test, temp: d.temp == null ? "" : String(d.temp), tempUnit: d.temp_unit === "F" ? "F" : "C", batch: { project: String(d.project || ""), date: d.date }, details: d,
             mix, mixes: [mix], mixOf: {}, mixRuns: {}, mixSel: mix.id, run: { test: f.test, settings: m.settings, replicates }, manual, reasons, outlier: false });
@@ -1110,7 +1137,7 @@
     try {
       const r = await API("compare_export", { test: cmpTest(), reference: vs.indexOf(ref), mixes: vs.map((v) => {
         const { inc, why } = included(v);
-        const b = v.ext ? { ...v.details, mix: mixName(v.mix, v) } : { ...batchOf(v.mix, v), temp: v.temp, temp_unit: v.tempUnit };
+        const b = v.ext ? { ...v.details, mix: mixName(v.mix, v), color: colorOf(v.mix, vs.indexOf(v)) } : { ...batchOf(v.mix, v), color: colorOf(v.mix, vs.indexOf(v)), temp: v.temp, temp_unit: v.tempUnit };
         const it = { included: inc, reasons: why, batch: b, source: v.ext ? v.src : "This session" };
         return v.ext ? { ...it, settings: v.run.settings, specimens: v.run.replicates } : { ...it, run: v.run.run };
       }) });
@@ -1118,6 +1145,8 @@
     } catch (e) { toast(e.message, true); }
     S.busy = false; render();
   }
+  // A darker tone of a color, for the dots on its bar.
+  const shade = (c) => "#" + [1, 3, 5].map((i) => Math.round(parseInt(c.slice(i, i + 2), 16) * 0.6).toString(16).padStart(2, "0")).join("");
   // One row per item, for more items than fit side by side. The names stay readable at any count.
   function rowsSVG(items, o, aria) {
     const W = 420, rh = items.length > 24 ? 18 : 24, L = 128, R = 46, T = 6, B = 22, H = T + B + rh * items.length;
@@ -1128,13 +1157,13 @@
     let g = "";
     xt.forEach((v) => (g += `<line class="grid" x1="${sx(v)}" x2="${sx(v)}" y1="${T}" y2="${H - B}"/><text x="${sx(v)}" y="${H - B + 15}" text-anchor="middle">${+v.toFixed(3)}</text>`));
     items.forEach((it, k) => {
-      const y = T + k * rh + rh / 2, h = rh * 0.62;
+      const y = T + k * rh + rh / 2, h = rh * 0.62, ink = it.dark ? shade(it.fill) : "#13294B";
       g += `<g><title>${esc(it.label)}: ${fmtOut(o, it.m)}</title><text x="${L - 6}" y="${y + 4}" text-anchor="end" style="${it.cur ? "font-weight:700;fill:#13294B" : "fill:#1C1C1A"}">${esc(cut(it.label))}</text>`;
       if (fin(it.m)) {
-        g += `<rect x="${L}" y="${y - h / 2}" width="${sx(it.m) - L}" height="${h}" fill="${it.fill}"${it.op ? ` fill-opacity="${it.op}"` : ""}/>`;
+        g += `<rect x="${L}" y="${y - h / 2}" width="${sx(it.m) - L}" height="${h}" fill="${it.fill}"${it.dark ? ` fill-opacity="0.5" stroke="${it.fill}" stroke-width="1.2"` : ""}/>`;
         if (it.sd != null) { const a = sx(Math.max(0, it.m - it.sd)), b = sx(it.m + it.sd); g += `<path d="M${a} ${y}H${b}M${a} ${y - 4}v8M${b} ${y - 4}v8" stroke="#13294B" stroke-width="1.4" fill="none"/>`; }
       }
-      it.pts.forEach((p) => { if (fin(p.v)) g += `<circle cx="${sx(p.v).toFixed(1)}" cy="${y}" r="2.6" fill="${p.inc ? "#13294B" : "#FFF"}" stroke="${p.inc ? "#13294B" : "#9A968C"}" stroke-width="1.2"/>`; });
+      it.pts.forEach((p) => { if (fin(p.v)) g += `<circle cx="${sx(p.v).toFixed(1)}" cy="${y}" r="${it.dark ? 3.2 : 2.6}" fill="${p.inc ? (it.dark ? ink : "#13294B") : "#FFF"}" stroke="${p.inc ? (it.dark ? "#FFF" : "#13294B") : "#9A968C"}" stroke-width="${it.dark ? 0.9 : 1.2}"/>`; });
       g += `<text x="${W - R + 6}" y="${y + 4}" style="fill:#1C1C1A;font-weight:600">${fmtOut(o, it.m)}</text></g>`;
     });
     if (fin(o.line)) g += `<line x1="${sx(o.line)}" x2="${sx(o.line)}" y1="${T}" y2="${H - B}" stroke="#13294B" stroke-width="2"/>`;
@@ -1520,6 +1549,11 @@
     const own = session;
     const arr = [...list];
     if (!arr.length) return;
+    const back = arr.filter((f) => /\.(json|zip)$/i.test(f.name));
+    if (back.length) {
+      if (arr.length > 1) { toast("Add one results file on its own. To see several downloads together, use Compare.", true); return; }
+      return restoreResults(back[0]);
+    }
     S.busy = true; if (!(window.Tour && Tour.active())) toast(`Reading ${arr.length} file${arr.length === 1 ? "" : "s"}…`);
     const payload = await Promise.all(arr.map(async (f) => ({ name: f.name, b64: await toB64(f) })));
     try {
@@ -1540,6 +1574,66 @@
       sortIntoMixes();
     } catch (e) { if (own !== session) return; toast(e.message, true); }
     S.busy = false; render();
+  }
+  // Bring an earlier download back: its test files, columns, mixes, names, dimensions, settings and exclusions.
+  async function restoreResults(file) {
+    const own = session;
+    S.busy = true; toast(`Opening ${file.name}…`);
+    try {
+      const b64 = await toB64(file);
+      const r = await API("restore", { b64 }, { xlsx: /\.zip$/i.test(file.name) || /\.xls[xm]"/i.test(await file.text()) });
+      if (own !== session) { API("forget", { ids: r.files.map((f) => f.id) }).catch(() => {}); return; }
+      flushForget();
+      const before = { ...S, busy: false, batches: S.batches.slice() }, kept = !!S.run, replaced = !kept && S.files.length > 0;
+      if (kept) { stash(); S.batches.push(snapBatch()); S.no = S.nextNo++; }  // processed mixes stay in Compare
+      const first = r.mixes[0], d0 = first.details, dom = Object.keys(S.order).find((k) => S.order[k].includes(r.test));
+      Object.assign(S, { test: r.test, domain: dom || S.domain, files: r.files, active: null, confirmed: {}, checks: {}, previewFile: null, preview: null, dims: {}, labels: {}, cond: {}, typed: [], wheels: [], hw: {},
+        run: null, uid: null, manual: {}, reasons: {}, outlier: false, curveSel: "all", profSel: null, fileErrors: [], exported: false, example: null, keepOut: {}, ...NO_MIXES() });
+      const def = defaultsFor(r.test); S.settings = Object.fromEntries(Object.keys(def).map((k) => [k, first.settings[k] == null ? def[k] : first.settings[k]]));
+      S.temp = d0.temp == null ? "" : String(d0.temp); S.tempUnit = d0.temp_unit === "F" ? "F" : "C";
+      S.batch = { ...S.batch, project: String(d0.project || ""), date: String(d0.date || "") };
+      const entered = [];
+      r.mixes.forEach((m) => {
+        const mx = newMix(m.name, null), d = m.details;
+        ["vma", "nmas", "binder", "pg"].forEach((k) => (mx[k] = String(d[k] == null ? "" : d[k]))); if (isHex(d.color)) mx.color = d.color;
+        m.specimens.forEach((q) => {
+          let id;
+          if (q.typed_peak) { id = "t" + S.typedNo++; S.typed.push({ id, name: String(q.name), typed: true, peak: String(q.typed_peak.value == null ? "" : q.typed_peak.value), unit: q.typed_peak.unit || "kn" }); }
+          else {
+            const f = r.files[q.data], c = q.columns || {}; id = f.id;
+            if (f.cols && c.roles) {
+              f.cols.forEach((x) => { x.role = "ignore"; });
+              Object.entries(c.roles).forEach(([role, i]) => { const x = f.cols.find((y) => y.index === +i); if (x) { x.role = role; x.unit = (c.units || {})[role] || null; x.unit_source = "user"; } });
+              f.all_rows = !!c.all_rows; S.confirmed[f.signature] = true;
+            }
+          }
+          S.mixOf[id] = mx.id; S.labels[id] = String(q.name); if (q.conditioned) S.cond[id] = true;
+          entered.push([id, q]);
+          if (q.included === false && q.reason !== "outlier rule") S.keepOut[id] = String(q.reason || "excluded by hand");
+        });
+      });
+      let ind = false;
+      entered.forEach(([id, q]) => {
+        if (q.readings) S.dims[id] = q.readings;
+        const row = dimRow(id), given = q.dimensions_given || {};
+        spec().dims.forEach((x) => {
+          if (x.derived) return;
+          const w = row[x.key]; w.vals = Array.from({ length: x.readings || 1 }, (_, i) => String((w.vals || [])[i] == null ? "" : w.vals[i]));
+          if (!q.readings && given[x.key] != null) { w.vals[0] = String(given[x.key]); w.ok = true; }
+          if (w.vals.slice(1).some((v) => v !== "")) ind = true;
+        });
+        if (!q.readings && given.av != null) row.av.vals[0] = String(given.av);
+      });
+      S.dimMode = first.dim_mode === "ind" || ind ? "ind" : "avg";
+      const tab = S.files.find((f) => f.signature); S.active = tab ? tab.signature : null;
+      S.step = 2; S.seen = 3;
+      await runChecks();
+      if (own !== session) return;
+      const n = specimens().length;
+      toast(`${n} ${isTSR() ? "specimen" : isHW() ? "wheel" : "file"}${n === 1 ? "" : "s"} in ${usedMixes().length} mix${usedMixes().length === 1 ? "" : "es"} are back${replaced ? ". They replaced the files you had" : ""}.`, false,
+        kept || replaced ? { label: "Undo", fn: () => { Object.assign(S, before); render(); } } : undefined);
+      S.busy = false; render(); window.scrollTo(0, 0);
+    } catch (e) { if (own !== session) return; S.busy = false; render(); toast(e.message, true); }
   }
   let forgetIds = [];
   function flushForget() {
@@ -1678,7 +1772,7 @@
         S.preview = r;
       } catch (e) { S.preview = { error: e.message }; }
       S.previewBusy = false;
-      if (S.step === 3) render();
+      if (S.step === 3) softRender();
     }, delay);
   }
   async function doRun() {
@@ -1690,7 +1784,7 @@
       for (const m of usedMixes()) got.push([m, await API("run", { test: S.test, settings: S.settings, files: inMix(m).map(filePayload) })]);
       if (own !== session) { API("forget", { runs: got.map(([, r]) => r.run) }).catch(() => {}); return; }
       if (old.length) API("forget", { runs: old }).catch(() => {});
-      S.mixRuns = {}; got.forEach(([m, r]) => (S.mixRuns[m.id] = { uid: Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 6), run: r, manual: {}, reasons: {}, outlier: false, curveSel: "all", profSel: null }));
+      S.mixRuns = {}; got.forEach(([m, r]) => (S.mixRuns[m.id] = { uid: Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 6), run: r, manual: Object.fromEntries(r.replicates.filter((q) => (S.keepOut || {})[q.id]).map((q) => [q.id, false])), reasons: Object.fromEntries(r.replicates.filter((q) => (S.keepOut || {})[q.id]).map((q) => [q.id, S.keepOut[q.id]])), outlier: false, curveSel: "all", profSel: null }));
       S.run = null; S.exported = false;
       showMix((got.find(([m]) => m.id === S.mixSel) || got[0])[0].id);
       S.busy = false; S.step = 4; S.seen = 4; render(); if (!frozen) window.scrollTo(0, 0);
@@ -1711,7 +1805,7 @@
     try {
       const r = await API("export", {
         options: S.exp,
-        mixes: views.map((v) => { const { inc, why } = included(v); return { run: v.run.run, included: inc, reasons: why, uid: v.uid, readings: v.run.replicates.map((q) => S.dims[q.id] || null), batch: { ...batchOf(v.mix), temp: S.temp, temp_unit: S.tempUnit } }; }),
+        mixes: views.map((v) => { const { inc, why } = included(v); return { run: v.run.run, included: inc, reasons: why, uid: v.uid, dim_mode: S.dimMode, readings: v.run.replicates.map((q) => S.dims[q.id] || null), batch: { ...batchOf(v.mix), temp: S.temp, temp_unit: S.tempUnit } }; }),
       });
       saveFile(r, "application/zip"); S.exported = true;
     } catch (e) { toast(e.message, true); }
@@ -1859,20 +1953,20 @@
     else if (a === "cracked") { dimRow(t.dataset.id).cracked = t.checked; }
     else if (a === "outlier") { S.outlier = t.checked; render(); }
     else if (a === "eexcl") { S.exp.include_excluded = t.checked; }
-    else if (t.dataset.set === "cond_text") { S.settings.cond_text = t.value; render(); }
+    else if (t.dataset.set === "cond_text") { S.settings.cond_text = t.value; softRender(); }
     else if (t.dataset.set) {
       const k = t.dataset.set;
       if (t.type === "checkbox") S.settings[k] = t.checked;
       else if (k === "temp_set" && t.value.trim() === "") S.settings.temp_set = "";
       else { const v = parseFloat(t.value.replace(",", ".")); if (isFinite(v) && (v > 0 || (v >= 0 && !isHW()))) S.settings[k] = v; else { toast(isHW() ? "Enter a number." : "Enter a load in kN.", true); } }
-      render(); refreshPreview();
+      softRender(); refreshPreview();
       if (["start_load", "end_load", "tare", "temp_set"].includes(k)) runChecks().then(() => render());
     } else if (a === "cmpref") { S.cmpRef = t.value; render(); }
     else if (a === "cmpkey") { S.cmpKey = t.value; render(); }
-    else if (t.dataset.cmpname) render();
+    else if (t.dataset.cmpname || t.dataset.cmpcolor) softRender();
     else if (t.id === "cmpinput") { const l = [...t.files]; t.value = ""; await addResults(l); }
     else if (t.id === "fileinput") { await addFiles(t.files); t.value = ""; }
-    else if (t.dataset.dim || t.dataset.av || t.dataset.lig || t.dataset.label || t.dataset.ext) { render(); refreshPreview(50); }
+    else if (t.dataset.dim || t.dataset.av || t.dataset.lig || t.dataset.label || t.dataset.ext) { softRender(); refreshPreview(50); }
     else if (t.dataset.peak) { const g = app.querySelector(".guide"); if (g) g.outerHTML = guide(); }  // no full render, so a click on the unit buttons still lands
   });
   let tempTimer = null;
@@ -1894,6 +1988,7 @@
       return;
     }
     if (t.dataset.batch) { S.batch[t.dataset.batch] = t.value; return; }
+    if (t.dataset.cmpcolor) { const v = cmpAll().find((x) => x.uid === t.dataset.cmpcolor); if (v && isHex(t.value)) v.mix.color = t.value; return; }
     if (t.dataset.cmpname) { const v = cmpAll().find((x) => x.uid === t.dataset.cmpname); if (v) v.mix.name = t.value; return; }
     if (t.dataset.mixname) { const m = S.mixes.find((x) => x.id === t.dataset.mixname); if (m) m.name = t.value; return; }
     if (t.dataset.mixinfo) { const m = S.mixes.find((x) => x.id === t.dataset.mixinfo); if (m) m[t.dataset.k] = t.value; return; }
