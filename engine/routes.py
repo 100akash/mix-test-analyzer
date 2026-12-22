@@ -46,12 +46,14 @@ def _record(fid, roles, units, test):
     start = 0
     if t is not None:
         t = t * parse.TIME_UNITS[units.get("time") or "s"]
-        start = parse.time_segment(t)
-        if start:
-            seg_note = "After time reset"
     P = col("load")
     if P is None:
         raise ValueError("No load column is mapped.")
+    stop = len(P)
+    if t is not None:
+        start, stop = parse.time_segment(t, P)
+        if start or stop < len(P):
+            seg_note = f"Rows {start + 1:,} to {stop:,}" + (", after the contact hold" if start and stop == len(P) else "")
     P = P * parse.LOAD_UNITS[units.get("load") or "kn"]
     P2 = col("load2")
     if P2 is not None:  # two load cells: use their average
@@ -65,7 +67,7 @@ def _record(fid, roles, units, test):
     cm = col("cmod")
     if cm is not None:
         cm = cm * parse.DISP_UNITS[units.get("cmod") or "mm"]
-    sl = slice(start, None)
+    sl = slice(start, stop)
     n = len(P)
     if t is None:
         t = np.arange(n, dtype=float)
@@ -425,12 +427,14 @@ def r_parse(body):
             if test in specs.TESTS and test != "hwtt":
                 _units_by_rate(test, fid, cols, roles, notes)
             tcol = roles.get("time")
-            reset = bool(tcol is not None and parse.time_segment(arr[:, tcol]) > 0)
+            lcol = roles.get("load")
+            seg = parse.time_segment(arr[:, tcol], arr[:, lcol] if lcol is not None else None) if tcol is not None else (0, len(arr))
+            reset = seg != (0, len(arr))
             if test == "hwtt":
                 meta["kind"] = "table"
             out.append({"id": fid, "name": name, "rows": int(arr.shape[0]), "header": header, "cols": cols,
                         "roles": roles, "notes": notes, "signature": parse.signature(header), "meta": meta,
-                        "time_reset": reset})
+                        "time_reset": reset, "test_rows": [seg[0] + 1, seg[1]]})
         except Exception as e:
             out.append({"name": name, "error": str(e)})
     return {"files": out}

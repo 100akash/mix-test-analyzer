@@ -381,14 +381,19 @@ def _unit_from_values(role, col):
     return None, "unknown"
 
 
-def time_segment(t):
-    """Index where the last time reset ends (0 if none)."""
+def time_segment(t, P=None):
+    """(first, stop) rows of the test itself, when time restarts inside a file.
+    Frames restart the clock between a contact hold, the test and an unloading step. The test is
+    the block that holds the largest load. Without a load column it is the last block."""
     t = np.asarray(t, float)
-    d = np.diff(t)
-    resets = np.where(d < 0)[0]
-    if len(resets):
-        return int(resets[-1] + 1)
-    return 0
+    cuts = [0] + [int(i) + 1 for i in np.where(np.diff(t) < 0)[0]] + [len(t)]
+    if len(cuts) == 2:
+        return 0, len(t)
+    if P is None or not np.isfinite(P).any():
+        return cuts[-2], cuts[-1]
+    k = int(np.nanargmax(np.abs(np.asarray(P, float))))
+    i = max(j for j, c in enumerate(cuts[:-1]) if c <= k)
+    return cuts[i], cuts[i + 1]
 
 
 def signature(header):

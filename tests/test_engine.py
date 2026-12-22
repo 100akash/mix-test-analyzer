@@ -243,6 +243,15 @@ def test_early_stop_is_flagged():
     assert cut["checks"]["end"]["ok"] is False and "stops at" in cut["warnings"][0]
 
 
+def test_hold_and_unload_blocks_are_left_out():
+    head, A = "Time (s),LLD (mm),Load (kN)", _ifit_rows()
+    k = np.arange(0, 1, 0.02)
+    hold, unload = np.c_[k, 0 * k, 0 * k + 0.1], np.c_[k, 6 - 2 * k, 0 * k + 0.05]
+    ref = _ifit_run(_ifit_text(A, head))[0]["outputs"]["FI"]
+    for X in (np.r_[hold, A], np.r_[A, unload], np.r_[hold, A, unload]):
+        assert abs(_ifit_run(_ifit_text(X, head))[0]["outputs"]["FI"] - ref) < 1e-6
+
+
 def test_errors_are_readable():
     r = json.loads(routes.handle_json("parse", json.dumps({"files": [{"name": "x.xls", "b64": ""}]})))
     assert r["ok"] and "not supported" in r["data"]["files"][0]["error"]

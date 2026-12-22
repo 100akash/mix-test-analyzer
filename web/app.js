@@ -365,21 +365,21 @@
       const unitSel = kind ? `<select data-act="unit" data-i="${c.index}" aria-label="Unit for ${esc(c.name)}">${UNITS[kind].map(([v, l]) => `<option value="${v}" ${c.unit === v ? "selected" : ""}>${l}</option>`).join("")}</select>
         ${c.unit_source === "guess" ? '<span class="chip warn" title="Guessed from the values">check</span>' : ""}` : '<span class="muted">–</span>';
       const note = [];
-      if (c.role === "time" && f.time_reset) note.push("Time resets after the contact hold. The part before the last reset is dropped.");
+      if (c.role === "time" && f.time_reset) note.push(`Time restarts in this file. The test is read from row ${f.test_rows[0].toLocaleString()} to ${f.test_rows[1].toLocaleString()}, the part with the peak load.`);
       if (c.role === "lld2") note.push("Averaged with LLD.");
       if (c.role === "load2") note.push("Averaged with Load.");
       if (/actuator|stroke|position|ram/i.test(c.name) && c.role === "lld") note.push("Machine stroke. Zeroed at the start load.");
       return `<tr><td><strong>${esc(c.name)}</strong>${c.unit_text ? ` <span class="muted small">(${esc(c.unit_text)})</span>` : ""}</td>
         <td>${unitSel}</td><td class="mono small">${c.first.map((v) => fmtSig(v, 5)).join(", ")}</td>
         <td><select data-act="role" data-i="${c.index}" aria-label="Role for ${esc(c.name)}">${roles.map((r) => `<option value="${r}" ${c.role === r ? "selected" : ""}>${ROLE_LABEL[r]}</option>`).join("")}</select></td>
-        <td class="small muted">${note.join(" ")}</td></tr>`;
+        <td class="small muted mapnote">${note.join(" ")}</td></tr>`;
     }).join("");
     const miss = missingRoles(f);
     const notes = [...f.notes];
     if (isHW()) { if (!f.cols.some((c) => c.role === "temp")) notes.push("No temperature column. The water temperature will not be checked."); }
     else if (!f.cols.some((c) => c.role === "cmod") && !sp.needs.includes("cmod")) notes.push(`No CMOD column found. ${sp.name} does not need one.`);
     if (!isHW() && !f.cols.some((c) => c.role === "time") && sp.optional.includes("time")) notes.push("No time column found. The tool still processes the file, but it cannot check the loading rate or sampling.");
-    return `<section class="card"><div class="row"><h3>${mark(S.confirmed[sig] ? "done" : "attn")}Column mapping · ${fs.length} file${fs.length === 1 ? "" : "s"} with this header</h3><span class="spacer"></span>
+    return `<section class="card" id="mapcard"><div class="row"><h3>${mark(S.confirmed[sig] ? "done" : "attn")}Column mapping · ${fs.length} file${fs.length === 1 ? "" : "s"} with this header</h3><span class="spacer"></span>
         ${S.confirmed[sig] ? '<span class="chip ok">✓ Confirmed</span>' : `<button class="btn primary small" data-act="confirm" data-sig="${esc(sig)}" ${miss.length ? "disabled" : ""}>Confirm mapping</button>`}</div>
       <div class="tblwrap"><table class="tbl"><thead><tr><th>Column in file</th><th>Unit</th><th>First values</th><th>Role ${help(HELP.role)}</th><th>Note</th></tr></thead><tbody>${rows}</tbody></table></div>
       ${miss.length ? `<div class="notice">Map a column to: ${miss.map((r) => ROLE_LABEL[r]).join(", ")}.</div>` : ""}
@@ -610,7 +610,7 @@
         ${sp.grouped ? `<td><label class="condchk"><input type="checkbox" data-act="cracked" data-id="${f.id}" ${row.cracked ? "checked" : ""}><span>Seen</span></label></td>` : ""}
         <td>${chk}</td><td class="rm">${isHW() ? `<button class="x" type="button" data-act="rmwheel" data-id="${esc(f.id)}" title="Remove this wheel's files" aria-label="Remove ${esc(label(f))}">✕</button>` : f.typed ? `<button class="x" type="button" data-act="rmtyped" data-id="${esc(f.id)}" title="Remove this row" aria-label="Remove ${esc(label(f))}">✕</button>` : rmBtn(f)}</td></tr>`;
     }).join("");
-    return `<section class="card"><div class="row"><h3>${mark(specimens().every((f) => dimsReady(f.id)) ? "done" : "attn")}${sp.grouped ? "Specimens" : "Specimen dimensions"}</h3><span class="spacer"></span>
+    return `<section class="card" id="dimcard"><div class="row"><h3>${mark(specimens().every((f) => dimsReady(f.id)) ? "done" : "attn")}${sp.grouped ? "Specimens" : "Specimen dimensions"}</h3><span class="spacer"></span>
         ${isHW() ? "" : `<div class="seg" role="group"><button data-act="dimmode" data-v="avg" aria-pressed="${S.dimMode === "avg"}">Averaged values</button><button data-act="dimmode" data-v="ind" aria-pressed="${S.dimMode === "ind"}">Individual readings</button></div>`}
         <button class="btn small" data-act="paste">Paste from Excel</button>${specimens().every((f) => dimsReady(f.id)) ? "" : '<button class="btn soft small" data-act="acceptall">Accept all defaults</button>'}</div>
       <div class="tblwrap"><table class="tbl${sp.grouped ? " wide" : ""}"><thead><tr><th>Specimen</th>${head}</tr></thead><tbody>${rows}</tbody></table></div>
@@ -1257,13 +1257,16 @@
     if (!S.files.length && !S.run && !S.batches.length) return;
     e.preventDefault(); e.returnValue = "";
   });
+  let session = 0;  // changes when the walkthrough starts or ends, so late answers never land in the wrong session
   async function addFiles(list) {
+    const own = session;
     const arr = [...list];
     if (!arr.length) return;
-    S.busy = true; toast(`Reading ${arr.length} file${arr.length === 1 ? "" : "s"}…`);
+    S.busy = true; if (!(window.Tour && Tour.active())) toast(`Reading ${arr.length} file${arr.length === 1 ? "" : "s"}…`);
     const payload = await Promise.all(arr.map(async (f) => ({ name: f.name, b64: await toB64(f) })));
     try {
       const r = await API("parse", { files: payload, test: S.test }, { xlsx: arr.some((f) => /\.xls[xm]$/i.test(f.name)) });
+      if (own !== session) { API("forget", { ids: r.files.map((f) => f.id).filter(Boolean) }).catch(() => {}); return; }
       S.fileErrors = r.files.filter((f) => f.error);
       r.files.filter((f) => !f.error).forEach((f) => {
         if (!f.cols && !isHW()) { S.fileErrors.push({ name: f.name, error: "This is a Hamburg wheel-tracking file. Pick HWTT in step 1 to process it." }); API("forget", { ids: [f.id] }).catch(() => {}); return; }
@@ -1273,7 +1276,8 @@
       const tab = S.files.find((f) => f.signature);
       if (tab) S.active = S.active || tab.signature;
       await runChecks();
-    } catch (e) { toast(e.message, true); }
+      if (own !== session) return;
+    } catch (e) { if (own !== session) return; toast(e.message, true); }
     S.busy = false; render();
   }
   let forgetIds = [];
@@ -1316,6 +1320,7 @@
   // Two sets per test, so a second batch can be compared with the first. SCB and IDT sets are synthetic (tools/make_examples.py).
   const EXAMPLES = { hwtt: [["Mix A", 4, "", 64, ["L.txt", "L.log", "R.txt", "R.log"]], ["Mix B", 4, "", 64, ["L.txt", "L.log", "R.txt", "R.log"]]], tsr: [["Mix A", 6, "csv", 25, ["D1", "D2", "D3", "C1", "C2", "C3"]]], ifit: [["Mix A", 4], ["Mix B", 4]], idealct: [["Mix A", 4], ["Mix B", 4]], donut: [["Mix A", 4], ["Mix B", 4]], sltscb: [["Mix A", 4], ["Mix B", 4]], dct: [["Mix A", 3], ["Mix B", 4, "txt"]], scb: [["Mix A", 3, "csv", -24], ["Mix B", 3, "csv", -24]], idt: [["Mix A", 3, "csv", -24], ["Mix B", 3, "csv", -24]] };
   async function loadExamples() {
+    const own = session;
     const sets = EXAMPLES[S.test];
     const used = S.batches.filter((b) => b.example && b.example.test === S.test).length;
     const [mix, n, ext = "csv", tempC, ids] = sets[used % sets.length];
@@ -1328,8 +1333,10 @@
         if (!r.ok) throw new Error(`Could not load ${n}`);
         return new File([await r.blob()], n);
       }));
+      if (own !== session) return;
       S.files = []; S.confirmed = {}; S.checks = {}; S.dims = {}; S.labels = {}; S.cond = {}; S.typed = []; S.wheels = []; S.hw = {};
       await addFiles(files);
+      if (own !== session) return;
       if (isHW()) S.wheels.forEach((w) => { S.labels[w.curve] = `${mix} · ${w.wheel === "right" ? "Right" : "Left"}`; });
       else S.files.forEach((f, i) => { S.labels[f.id] = `${mix} · ${sfx[i]}`; if (ids && isTSR()) S.cond[f.id] = sfx[i][0] === "C"; });
       if (!S.batch.project) S.batch.project = "Example project";
@@ -1399,12 +1406,14 @@
     }, delay);
   }
   async function doRun() {
+    const own = session;
     S.busy = true; render();
     try {
       const r = await API("run", { test: S.test, settings: S.settings, files: specimens().map(filePayload), drop: S.run ? [S.run.run] : [] });
+      if (own !== session) { API("forget", { runs: [r.run] }).catch(() => {}); return; }
       S.run = r; S.manual = {}; S.reasons = {}; S.outlier = false; S.curveSel = "all"; S.exported = false;
       S.busy = false; S.step = 4; S.seen = 4; render(); window.scrollTo(0, 0);
-    } catch (e) { S.busy = false; render(); toast(e.message, true); }
+    } catch (e) { if (own !== session) return; S.busy = false; render(); toast(e.message, true); }
   }
   async function doExport() {
     const { inc, why } = included();
@@ -1605,6 +1614,49 @@
   app.addEventListener("drop", (e) => { const d = e.target.closest("#drop"); if (d) { e.preventDefault(); d.classList.remove("over"); addFiles(e.dataTransfer.files); } });
 
   /* ------------------------------------------------------------ boot */
+  /* ------------------------------------------------------------ walkthrough */
+  // Runs on a separate, empty session with the I-FIT example files. The user's own work is put back at the end.
+  const TOUR_KEY = "mta.guide";
+  function startTour() {
+    if (!window.Tour || !S.specs || Tour.active()) return;
+    if (S.busy) { toast("Wait for the current step to finish, then open the guide."); return; }
+    const kept = { ...S }, y = scrollY;
+    session++;
+    Object.assign(S, {
+      step: 1, seen: 1, domain: "service", test: "ifit", temp: "25.0", tempUnit: "C", files: [], active: null, confirmed: {}, checks: {}, previewFile: null,
+      settings: defaultsFor("ifit"), dimMode: "avg", dims: {}, labels: {}, cond: {}, typed: [], batch: { project: "", mix: "", date: S.batch.date, vma: "", nmas: "", binder: "", pg: "" },
+      preview: null, previewBusy: false, run: null, manual: {}, reasons: {}, outlier: false, curveSel: "all", exp: { format: "xlsx", include_excluded: true },
+      no: 1, nextNo: 2, exported: false, batches: [], wheels: [], hw: {}, showTemp: false, profSel: null, fileErrors: [], example: null,
+    });
+    const at = (n) => { S.step = n; S.seen = Math.max(S.seen, n); render(); };
+    const confirmAll = (v) => groups().forEach(([sig]) => (S.confirmed[sig] = v));
+    Tour.start([
+      { title: "Pick your test", text: "Choose the test you ran. Each card lists what the test needs.", next: "Next: Files",
+        enter: () => at(1), target: () => app.querySelector('.tcard[aria-current="true"]') },
+      { title: "Add your files", text: "One file per specimen. This tour uses four example files.", next: "Next: Columns", busy: "Loading four example files.",
+        enter: async () => { if (!S.files.length) { await loadExamples(); if (!S.files.length) throw new Error("The example files did not load. Check your connection and try again."); } confirmAll(false); at(2); },
+        target: () => document.getElementById("drop") && document.getElementById("drop").closest(".card") },
+      { title: "Check the columns", text: "The tool guesses load, displacement and time. Check them once, then confirm.", next: "Next: Process",
+        enter: () => at(2), target: () => document.getElementById("mapcard") },
+      { title: "Enter the dimensions", text: "Type them, or accept the defaults. Then run the analysis.", next: "Next: Results",
+        enter: () => { confirmAll(true); S.dims = {}; S.run = null; at(3); refreshPreview(50); }, target: () => document.getElementById("dimcard") },
+      { title: "Read your results", text: "Averages are on top. Every specimen and the report are below.", next: "Use my files", busy: "Running the analysis. The first run takes a few seconds.",
+        enter: async () => { specimens().forEach((f) => acceptDefaults(f.id)); if (!S.run) await doRun(); if (!S.run) throw new Error("The example did not run. Reload the page and try again."); at(4); },
+        target: () => app.querySelector(".tiles") },
+    ], {
+      onEnd: () => {
+        Tour.mark(TOUR_KEY); session++;
+        clearTimeout(pvTimer); refreshPreview.t = (refreshPreview.t || 0) + 1;
+        const ids = S.files.map((f) => f.id), runs = S.run ? [S.run.run] : [];
+        if (ids.length) API("forget", { ids, runs }).catch(() => {});
+        Object.keys(S).forEach((k) => { if (!(k in kept)) delete S[k]; });
+        Object.assign(S, kept); document.getElementById("toast").className = "toast";
+        render(); scrollTo(0, y); if (S.step === 3) refreshPreview();
+      },
+    });
+  }
+  document.getElementById("guidebtn").addEventListener("click", startTour);
+
   (async function boot() {
     try {
       const r = await API("tests");
@@ -1616,6 +1668,7 @@
       S.specs = r.tests; S.order = r.order; S.soon = r.soon || {}; S.short = r.short || {}; S.tsrExtras = r.tsr_extras || []; S.tsrCond = r.tsr_cond || {};
       S.settings = defaultsFor(S.test);
       render();
+      if (window.Tour && (/[?&]guide=1/.test(location.search) || !Tour.seen(TOUR_KEY))) startTour();
     } catch (e) {
       app.innerHTML = `<div class="boot"><h1>Mix Test Analyzer</h1><p class="err">${esc(e.message)}</p><p>Reload the page to try again.</p></div>`;
     }
