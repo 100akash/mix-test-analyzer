@@ -185,6 +185,64 @@ def test_export_zip():
     assert z.read([n for n in names if n.endswith(".pdf")][0])[:4] == b"%PDF"
 
 
+def _ifit_text(rows, head, sep=",", fmt=None, enc="utf-8"):
+    fmt = fmt or (lambda v, j: f"{v:.5g}")
+    body = "\n".join(sep.join(fmt(v, j) for j, v in enumerate(r)) for r in rows)
+    return (head + "\n" + body).encode(enc)
+
+
+def _ifit_rows(stop=None):
+    t = np.arange(0, 6.5, 0.02)
+    u = t * 50 / 60
+    P = np.where(u < 1, 4 * np.sin(np.pi / 2 * np.minimum(u, 1)), 4 * np.exp(-((u - 1) / 1.1) ** 2))
+    if stop:
+        k = int(np.argmax(P)) + int(np.where(P[int(np.argmax(P)):] < stop * 4)[0][0])
+        t, u, P = t[:k], u[:k], P[:k]
+    return np.c_[t, u, P]
+
+
+def _ifit_run(data, name="a.csv"):
+    f = call("parse", {"test": "ifit", "files": [{"name": name, "b64": base64.b64encode(data).decode()}]})["files"][0]
+    assert not f.get("error"), f
+    units = {c["role"]: c["unit"] for c in f["cols"] if c["role"] != "ignore"}
+    r = call("run", {"test": "ifit", "settings": {}, "files": [{"id": f["id"], "roles": f["roles"], "units": units, "dims": {}, "label": "x"}]})
+    return r["replicates"][0], f
+
+
+def test_file_formats_give_the_same_answer():
+    A = _ifit_rows()
+    head = "Time (s),LLD (mm),Load (kN)"
+    ref = _ifit_run(_ifit_text(A, head))[0]["outputs"]["FI"]
+    N = A * [1, 1, 1000]
+    inch = A * [1, 1 / 25.4, 1 / 4.4482216e-3]
+    cases = {
+        "degree sign, Windows, even": _ifit_text(A, "Test at 25 °C,,\n" + head, enc="cp1252"),
+        "degree sign, Windows, odd": _ifit_text(A, "Test at 25 °Cx,,\n" + head, enc="cp1252"),
+        "utf-16": _ifit_text(A, head, enc="utf-16"),
+        "1,234.5": _ifit_text(N, "Time (s),LLD (mm),Load (N)", fmt=lambda v, j: f'"{v:,.1f}"' if j == 2 else f"{v:.5g}"),
+        "1,234": _ifit_text(N, "Time (s),LLD (mm),Load (N)", fmt=lambda v, j: f'"{v:,.0f}"' if j == 2 else f"{v:.5g}"),
+        "decimal comma": _ifit_text(A, "Time (s);LLD (mm);Load (kN)", ";", lambda v, j: f"{v:.5f}".replace(".", ",")),
+        "inch units row": _ifit_text(inch, "Time,LLD,Load\nsec.,in.,lbs."),
+        "inch in the name": _ifit_text(inch, "time_s,LLD_in,Load_lbf"),
+        "inch, no unit given": _ifit_text(inch, "Time (s),LLD,Load (lbf)"),
+    }
+    for k, d in cases.items():
+        fi = _ifit_run(d)[0]["outputs"]["FI"]
+        assert fi and abs(fi / ref - 1) < 0.02, (k, fi, ref)
+
+
+def test_wrong_unit_is_suggested():
+    r, _ = _ifit_run(_ifit_text(_ifit_rows() * [1, 1 / 25.4, 1], "Time (s),LLD (mm),Load (kN)"))
+    assert any("inches" in w for w in r["warnings"]), r["warnings"]
+
+
+def test_early_stop_is_flagged():
+    head = "Time (s),LLD (mm),Load (kN)"
+    full, cut = _ifit_run(_ifit_text(_ifit_rows(), head))[0], _ifit_run(_ifit_text(_ifit_rows(0.6), head))[0]
+    assert full["checks"]["end"]["ok"] and not full["warnings"]
+    assert cut["checks"]["end"]["ok"] is False and "stops at" in cut["warnings"][0]
+
+
 def test_errors_are_readable():
     r = json.loads(routes.handle_json("parse", json.dumps({"files": [{"name": "x.xls", "b64": ""}]})))
     assert r["ok"] and "not supported" in r["data"]["files"][0]["error"]

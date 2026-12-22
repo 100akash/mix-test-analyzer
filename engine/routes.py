@@ -145,6 +145,45 @@ def _rate(test, rec, pr, res=None):
     return {"value": v, "ok": bool(ok), "unit": spec["rate_unit"]}
 
 
+def _unit_hint(test, value, units):
+    """A loading rate that misses the target by exactly a unit factor (25.4 for inches, 1000 for µm or ms)
+    points to a wrong unit. Returns {"role", "unit"} or None. value is in the test's own rate unit."""
+    spec = specs.TESTS[test]
+    if value is None or not math.isfinite(value) or value <= 0 or not spec.get("rate"):
+        return None
+    role = "cmod" if spec["control"] == "cmod" else "lld"
+    tol = max(spec["rate_tol"] / spec["rate"], 0.05)
+    cur, tc = units.get(role) or "mm", units.get("time") or "s"
+    if abs(value / spec["rate"] - 1) <= tol:
+        return None
+    for unit in ("in", "mm", "um"):
+        if unit != cur and abs(value * parse.DISP_UNITS[unit] / parse.DISP_UNITS[cur] / spec["rate"] - 1) <= tol:
+            return {"role": role, "unit": unit}
+    for unit in ("s", "ms", "min"):
+        if unit != tc and abs(value * parse.TIME_UNITS[tc] / parse.TIME_UNITS[unit] / spec["rate"] - 1) <= tol:
+            return {"role": "time", "unit": unit}
+    return None
+
+
+UNIT_WORDS = {"in": "inches", "mm": "mm", "um": "µm", "s": "seconds", "ms": "ms", "min": "minutes"}
+# tests whose energy runs to the end of the record, so a record that stops early reads low
+FULL_CURVE = {"ifit": "FI", "idealct": "CT<sub>index</sub>", "donut": "DI", "dct": ""}
+
+
+def _end(test, pr, st):
+    """Did the record run down to the end load? T 394 adds a tail and SLT-SCB may stop early, so neither is here."""
+    if test not in FULL_CURVE or pr.get("info", {}).get("end_found", True):
+        return {"ok": True if test in FULL_CURVE else None}
+    last, pk = float(pr["P"][-1]), float(pr["P"].max())
+    pct = 100 * last / pk
+    if last <= 1.5 * st["end_load"] or pct <= 10:  # the missing tail is about 2% of the energy or less
+        return {"ok": True}
+    idx = FULL_CURVE[test]
+    return {"ok": False, "pct": pct, "short": f"Stops at {pct:.0f}% of peak",
+            "text": f"The record stops at {last:.2f} kN, {pct:.0f}% of peak, before the {st['end_load']:g} kN end load. "
+                    f"G<sub>f</sub>{' and ' + idx if idx else ''} leave{'' if idx else 's'} out the rest of the curve and read{'' if idx else 's'} low."}
+
+
 def _hz(test, rec):
     spec = specs.TESTS[test]
     if not rec["has_time"]:
@@ -289,7 +328,10 @@ def _analyze(test, f, st):
     if "r2_pre" in out and out["r2_pre"] == out["r2_pre"]:
         fitok = (fitok is not False) and out["r2_pre"] >= 0.997
     checks["fit"] = {"ok": fitok}
+    checks["end"] = _end(test, pr, st)
     warn = list(res["warnings"])
+    if checks["end"]["ok"] is False:
+        warn.insert(0, checks["end"]["text"])
     if rec.get("flipped"):
         res["notes"] = [_flip_text(rec["flipped"]) + ": the file records them as negative."] + list(res.get("notes") or [])
     if rec["missing"]:
@@ -302,6 +344,9 @@ def _analyze(test, f, st):
     if rate["ok"] is False:
         sp = specs.TESTS[test]
         warn.append(f"Loading rate {rate['value']:.4g} {sp['rate_unit']} is outside {specs.target(sp)}.")
+        hint = _unit_hint(test, rate["value"], f.get("units", {}))
+        if hint:
+            warn.append(f"The rate fits if {'time' if hint['role'] == 'time' else hint['role'].upper()} is in {UNIT_WORDS[hint['unit']]}. Check the unit in the upload step.")
     if hz["ok"] is False:
         warn.append(f"Sampling {hz['value']:.1f} Hz is below the {hz['min']} Hz minimum.")
     if not checks["dims"]["ok"]:
@@ -338,6 +383,25 @@ def _hwtt_info(fid, name, rd):
             "setup": rd.get("setup"), "end": (rd.get("machine") or {}).get("reason")}
 
 
+def _units_by_rate(test, fid, cols, roles, notes):
+    """When the file does not name a unit, let the known loading rate settle it."""
+    units = {c["role"]: c["unit"] for c in cols if c["role"] != "ignore"}
+    try:
+        rec = _record(fid, roles, units, test)
+        x = rec["cmod"] if test == "dct" else rec["u"]
+        if x is None or not rec["has_time"]:
+            return
+        pr = core.prepare(rec["t"], rec["P"], x, 0.0, 0.0, extra={"cmod": rec["cmod"]} if rec["cmod"] is not None else None)
+        rate = _rate(test, rec, pr, {"rate_mm_s": core.linfit(pr["t"], pr["u"])[0]} if test == "dct" else None)
+    except Exception:  # the mapping step reports problems in the file
+        return
+    hint = _unit_hint(test, rate.get("value"), units)
+    col = next((c for c in cols if hint and c["role"] == hint["role"]), None)
+    if col and col.get("unit_source") == "guess":
+        col["unit"], col["unit_source"] = hint["unit"], "rate"
+        notes.append(f"{col['name']} has no unit. The loading rate fits {UNIT_WORDS[hint['unit']]}, so that is set.")
+
+
 def r_parse(body):
     out = []
     test = body.get("test")
@@ -358,6 +422,8 @@ def r_parse(body):
                 cols, roles, notes = parse.guess_columns(header, units, arr)
             fid = _id("f")
             FILES[fid] = {"name": name, "header": header, "units": units, "arr": arr, "meta": meta}
+            if test in specs.TESTS and test != "hwtt":
+                _units_by_rate(test, fid, cols, roles, notes)
             tcol = roles.get("time")
             reset = bool(tcol is not None and parse.time_segment(arr[:, tcol]) > 0)
             if test == "hwtt":
@@ -398,7 +464,9 @@ def r_check(body):
                 a1, _, _ = core.linfit(pr["t"], pr["u"])
                 rate = {"value": a1, "ok": bool(abs(a1 - 0.017) <= 0.017 * 0.05), "unit": "mm/s"}
             full = pr["full"]
-            out.append({"id": f["id"], "rate": rate, "hz": _hz(test, rec), "segment": rec["segment"],
+            if rate.get("ok") is False:
+                rate["hint"] = _unit_hint(test, rate["value"], f.get("units", {}))
+            out.append({"id": f["id"], "rate": rate, "end": _end(test, pr, st), "hz": _hz(test, rec), "segment": rec["segment"],
                         "missing": rec["missing"], "pmax": float(pr["P"].max()),
                         "plot": core.decimate(full["u"], full["P"], 300),
                         "trim": [float(pr["u"][0]), float(pr["u"][-1])]})

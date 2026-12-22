@@ -90,7 +90,7 @@
     if (n === 2) {
       if (!specimens().length || (S.seen || 1) < 2) return "todo";
       if (isHW()) return allConfirmed() && canGo(3) && S.wheels.every((w) => S.hw[w.curve] && !S.hw[w.curve].error) ? "done" : "attn";
-      const bad = S.files.some((f) => { const c = S.checks[f.id]; return !c || c.error || (c.rate && c.rate.ok === false) || (c.hz && c.hz.ok === false); });
+      const bad = S.files.some((f) => { const c = S.checks[f.id]; return !c || c.error || checkBad(c); });
       const few = isTSR() && (() => { const c = subsetCount(); return c.dry < spec().min_reps || c.cond < spec().min_reps; })();
       return allConfirmed() && canGo(3) && !bad && !few ? "done" : "attn";
     }
@@ -128,7 +128,7 @@
     if (S.step === 1) { txt = `Pick the test you ran and record the temperature. Then continue.`; btn = `<button class="btn primary small" data-go="2">Continue to upload</button>`; }
     else if (S.step === 2) {
       const gs = groups(), open = gs.findIndex(([s]) => !S.confirmed[s]);
-      const bad = S.files.filter((f) => { const c = S.checks[f.id]; return c && ((c.rate && c.rate.ok === false) || (c.hz && c.hz.ok === false)); }).length;
+      const bad = S.files.filter((f) => { const c = S.checks[f.id]; return c && checkBad(c); }).length;
       const sc = subsetCount(), few = isTSR() && (sc.dry < spec().min_reps || sc.cond < spec().min_reps);
       if (isHW()) {
         const err = S.wheels.filter((w) => S.hw[w.curve] && S.hw[w.curve].error).length;
@@ -142,7 +142,7 @@
       else if (open >= 0) { txt = `Check the column mapping for Format ${String.fromCharCode(65 + open)} and confirm it.`; btn = `<button class="btn primary small" data-act="gconfirm" data-sig="${esc(gs[open][0])}">Show mapping</button>`; }
       else if (isTSR() && !canGo(3)) { txt = "Type a peak load for each typed specimen, or remove the empty rows."; }
       else if (few) { txt = `${sc.dry} dry and ${sc.cond} conditioned. Both standards ask for at least ${spec().min_reps} in each subset. Tick Conditioned for each conditioned specimen.`; btn = `<button class="btn small" data-go="3">Continue anyway</button>`; }
-      else { txt = bad ? `Mapping confirmed. ${bad} file${bad === 1 ? " has" : "s have"} a rate or sampling warning. You can still continue.` : isTSR() ? `${sc.dry} dry and ${sc.cond} conditioned specimens. Mapping confirmed. Continue to processing.` : "Mapping confirmed and loading checks pass. Continue to processing."; btn = `<button class="btn primary small" data-go="3">Continue to processing</button>`; }
+      else { txt = bad ? `Mapping confirmed. ${bad} file${bad === 1 ? " has" : "s have"} a warning in Loading checks. You can still continue.` : isTSR() ? `${sc.dry} dry and ${sc.cond} conditioned specimens. Mapping confirmed. Continue to processing.` : "Mapping confirmed and loading checks pass. Continue to processing."; btn = `<button class="btn primary small" data-go="3">Continue to processing</button>`; }
     } else if (S.step === 3) {
       const p = specimens().filter((f) => !dimsReady(f.id)).length;
       if (p) { txt = `Enter the dimensions or accept the defaults for ${p} specimen${p === 1 ? "" : "s"}.`; btn = `<button class="btn soft small" data-act="acceptall">Accept all defaults</button>`; }
@@ -341,6 +341,18 @@
         <span class="spacer"></span>${nReview ? `<span class="small warn">${nReview} file${nReview === 1 ? "" : "s"} need${nReview === 1 ? "s" : ""} the mapping confirmed</span>` : ""}${isTSR() && specimens().length ? (() => { const c = subsetCount(); return `<span class="small ${c.dry < sp.min_reps || c.cond < sp.min_reps ? "warn" : "muted"}">Dry ${c.dry} · Conditioned ${c.cond}</span>`; })() : ""}
         <button class="btn primary" data-go="3" ${canGo(3) ? "" : "disabled"}>Continue to processing</button></div>`;
   }
+  const checkBad = (c) => [c.rate, c.hz, c.end].some((x) => x && x.ok === false);
+  const UNIT_NAME = { in: "inches", mm: "mm", um: "µm", s: "seconds", ms: "ms", min: "minutes" };
+  // The rate misses its target by exactly a unit factor: Offer the unit that fits.
+  function unitHints() {
+    return groups().map(([sig, fs]) => {
+      // files with the same header share their units, so every one of them has to agree
+      const hs = fs.map((f) => ((S.checks[f.id] || {}).rate || {}).hint), h = hs[0], f = fs[0];
+      if (!h || !hs.every((x) => x && x.role === h.role && x.unit === h.unit)) return "";
+      const c = f.cols.find((x) => x.role === h.role); if (!c) return "";
+      return `<div class="notice"><strong>Check the unit of ${esc(c.name)}.</strong> The loading rate fits the test if it is in ${UNIT_NAME[h.unit]}. <button class="btn soft small" data-act="usehint" data-sig="${esc(sig)}" data-i="${c.index}" data-u="${h.unit}">Set to ${UNIT_NAME[h.unit]}</button></div>`;
+    }).join("");
+  }
   function rateTarget(sp) {
     if (sp.tol_note || Math.abs(sp.rate_tol / sp.rate - 0.05) < 1e-9) return `${fmtRate(sp.rate)} ${sp.rate_unit} ± 5%`;
     return `${fmtRate(sp.rate)} ± ${+sp.rate_tol.toFixed(4)} ${sp.rate_unit}`;
@@ -384,14 +396,15 @@
       const rt0 = r.value == null ? `<span class="muted">${esc(r.text || "–")}</span>` : `<span class="${r.ok ? "ok" : "bad"}">${r.ok ? "✓" : "✗"} ${fmtSig(r.value, 4)} ${sp.rate_unit}</span>`;
       const hzt = hz.value == null ? `<span class="muted">${r.text === "No time column" ? "Not checked" : "–"}</span>` : hz.ok == null ? `<span class="muted">${fmt(hz.value, 1)} Hz</span>` : `<span class="${hz.ok ? "ok" : "bad"}">${hz.ok ? "✓" : "✗"} ${fmt(hz.value, 1)} Hz</span>`;
       const rt = rt0;
-      return `<tr><td>${esc(stem(f.name))}</td>${sp.grouped ? condCell(f) : ""}<td style="white-space:nowrap">${rt}</td><td class="small muted">${esc(rateTarget(sp))}</td><td style="white-space:nowrap">${hzt}</td><td class="small">${esc(c.segment)}${c.missing && c.missing.length ? ` · <span class="warn">missing ${c.missing.join(", ")}</span>` : ""}</td><td class="rm">${rmBtn(f)}</td></tr>`;
+      return `<tr><td>${esc(stem(f.name))}</td>${sp.grouped ? condCell(f) : ""}<td style="white-space:nowrap">${rt}</td><td class="small muted">${esc(rateTarget(sp))}</td><td style="white-space:nowrap">${hzt}</td><td class="small">${esc(c.segment)}${c.missing && c.missing.length ? ` · <span class="warn">missing ${c.missing.join(", ")}</span>` : ""}${c.end && c.end.ok === false ? `<br><span class="bad" title="${esc(c.end.text.replace(/<[^>]+>/g, ""))}">✗ ${esc(c.end.short)}</span>` : ""}</td><td class="rm">${rmBtn(f)}</td></tr>`;
     }).join("");
     if (!S.previewFile || !S.files.find((f) => f.id === S.previewFile)) S.previewFile = S.files[0].id;
     const pc = S.checks[S.previewFile];
     afterFns.push(() => {});
     return `<div class="grid2">
-      <section class="card"><h3>${mark(S.files.every((f) => { const c = S.checks[f.id]; return c && !c.error && c.rate.ok !== false && c.hz.ok !== false && c.rate.text !== "No time column"; }) ? "done" : "attn")}Loading checks</h3>
+      <section class="card"><h3>${mark(S.files.every((f) => { const c = S.checks[f.id]; return c && !c.error && !checkBad(c) && c.rate.text !== "No time column"; }) ? "done" : "attn")}Loading checks</h3>
         <div class="tblwrap"><table class="tbl"><thead><tr><th>File</th>${sp.grouped ? "<th>Subset</th>" : ""}<th>${sp.control === "cmod" ? "CMOD" : sp.grouped ? "Deformation" : "LLD"} rate ${help(HELP.rate)}</th><th>Target</th><th>Sampling</th><th>Segment</th><th class="rm"><span class="sr">Remove</span></th></tr></thead><tbody>${rows}</tbody></table></div>
+        ${unitHints()}
         ${sp.grouped ? `<p class="small muted">Tick Conditioned for each moisture-conditioned specimen. Unticked specimens are the dry subset.</p>` : ""}
         <p class="small muted">Rate is a line fit of ${sp.control === "cmod" ? "CMOD" : sp.grouped ? "deformation (the column mapped as LLD)" : "LLD"} vs. time from 25% of peak (rising) to the ${sp.end_load} kN cut-off${S.test === "dct" ? " (D7313 uses the slope of CMOD vs. time over the whole record)" : ""}. Checks warn only. They never block a run.</p>
       </section>
@@ -491,7 +504,7 @@
     const ready = specimens().every((f) => dimsReady(f.id));
     const pending = specimens().filter((f) => !dimsReady(f.id)).length;
     const checks = S.files.map((f) => S.checks[f.id]).filter(Boolean);
-    const badChecks = checks.filter((c) => (c.rate && c.rate.ok === false) || (c.hz && c.hz.ok === false)).length;
+    const badChecks = checks.filter(checkBad).length;
     const runCard = `<section class="card navy"><ul class="small checklist">
         <li class="ok">✓ ${S.files.length} file${S.files.length === 1 ? "" : "s"} mapped${sp.grouped && S.typed.length ? `, ${S.typed.length} typed peak${S.typed.length === 1 ? "" : "s"}` : ""}</li>
         ${sp.grouped ? (() => { const c = subsetCount(); return `<li class="${c.dry < sp.min_reps || c.cond < sp.min_reps ? "warn" : "ok"}">${c.dry < sp.min_reps || c.cond < sp.min_reps ? "!" : "✓"} ${c.dry} dry, ${c.cond} conditioned</li>`; })() : ""}
@@ -677,7 +690,7 @@
     if (["ifit", "scb"].includes(run.test)) chips.push(`<span class="chip">${st.seating ? "Seating energy added" : "No seating energy"}</span>`);
     chips.push(`<span class="chip">Load tare ${st.tare ? "on" : "off"}</span>`, `<span class="chip">Trim ${st.start_load} / ${st.end_load} kN</span>`, `<span class="chip">Zero at start load</span>`);
     if (run.test === "idealct") chips.push(`<span class="chip">μ ${st.poisson === "fixed" ? "fixed 0.35" : "from S<sub>c</sub>, " + (st.mix === "design" ? "N<sub>design</sub>" : "7% AV")}</span>`);
-    const allChecks = reps.every((r) => r.checks && r.checks.rate.ok !== false && r.checks.hz.ok !== false);
+    const allChecks = reps.every((r) => r.checks && !checkBad(r.checks));
     const unchecked = reps.some((r) => r.checks && (r.checks.rate.ok == null || (sp.min_hz && r.checks.hz.ok == null)));
     const fx = (v, dp = 1) => (fin(v) ? v.toFixed(dp) : null);
     const extra = (g) => [fx(g.av) && `air voids ${fx(g.av)}%`, fx(g.sat_p) && `saturation ${fx(g.sat_p)}%`].filter(Boolean).join(" · ");
@@ -711,7 +724,7 @@
       const r = reps[i];
       if (r.error) return `<tr class="off"><td><input type="checkbox" disabled></td><td>${esc(r.label)}</td>${G ? `<td>${subsetChip(r.cond)}</td>` : ""}<td colspan="${dimKeys.length + keys.length + gx.length + 2}" class="bad">${esc(r.error)}</td></tr>`;
       const c = r.checks;
-      const ck = [["Rate", c.rate.ok], ["Hz", c.hz.ok], ["Dims", c.dims.ok], ["Fit", c.fit.ok]].filter(([, v]) => v !== null && v !== undefined)
+      const ck = [["Rate", c.rate.ok], ["Hz", c.hz.ok], ["Dims", c.dims.ok], ["Fit", c.fit.ok], ["End", c.end && c.end.ok]].filter(([, v]) => v !== null && v !== undefined)
         .map(([n, v]) => `<span class="${v ? "ok" : "bad"}">${v ? "✓" : "✗"} ${n}</span>`).join(" ") + (r.typed ? ' <span class="muted">Typed peak, not checked</span>' : "");
       return `<tr class="${inc[i] ? "" : "off"}"><td><input type="checkbox" data-act="inc" data-id="${r.id}" ${S.manual[r.id] === false ? "" : "checked"} aria-label="Include ${esc(r.label)}"></td>
         <td style="white-space:nowrap"><strong>${esc(r.label)}</strong>${r.typed ? ' <span class="small muted">typed</span>' : ""}</td>${G ? `<td>${subsetChip(r.cond)}</td>` : ""}${dimKeys.map((d) => `<td class="n">${fmt(r.dims[d.key], 1)}</td>`).join("")}
@@ -744,7 +757,7 @@
     return `<section class="stack"><h1>Results</h1>
       <p class="lead">${S.batches.length ? `Batch ${S.no} · ` : ""}${esc(sp.name)} · ${esc(std)} · ${esc(S.temp)} °${S.tempUnit}${G ? " · " + esc(st.cond_label || "") : ""}${S.batch.project ? " · " + esc(S.batch.project) : ""}${S.batch.mix ? " · " + esc(S.batch.mix) : ""}</p>
       <div class="row">${chips.join("")}</div>
-      <p class="small ${allChecks ? "ok" : "warn"}">${G ? `${reps.length} specimens (${reps.filter((r) => !r.cond).length} dry, ${reps.filter((r) => r.cond).length} conditioned)` : `${reps.length} replicate${reps.length === 1 ? "" : "s"}`} · ${!allChecks ? "some checks warn" : unchecked ? "no check fails, some were not run" : "all rate and sampling checks pass"} · ${reps.length - nInc} excluded</p></section>
+      <p class="small ${allChecks ? "ok" : "warn"}">${G ? `${reps.length} specimens (${reps.filter((r) => !r.cond).length} dry, ${reps.filter((r) => r.cond).length} conditioned)` : `${reps.length} replicate${reps.length === 1 ? "" : "s"}`} · ${!allChecks ? "some checks warn" : unchecked ? "no check fails, some were not run" : "all checks pass"} · ${reps.length - nInc} excluded</p></section>
       <section class="tiles">${tiles}</section>
       ${(() => { const cv = idxCov(); return cv != null && cv > COV_FLAG && nInc >= 3 ? `<div class="notice">The ${esc(S.short[sp.index] || sp.index)} COV of the included set is ${cv.toFixed(1)}%. Check the curves and the "Remove one outlier" option. The tool flags a COV above ${COV_FLAG}%.</div>` : ""; })()}
       ${G ? (T.dry.n < sp.min_reps || T.cond.n < sp.min_reps ? `<div class="notice">${T.dry.n} dry and ${T.cond.n} conditioned specimens are included. ${esc(std)} asks for at least ${sp.min_reps} in each subset.</div>` : "")
@@ -1470,6 +1483,11 @@
     else if (a === "lastbatch") backToLast();
     else if (a === "openbatch") openBatch(+t.dataset.i);
     else if (a === "rmbatch") removeBatch(+t.dataset.i);
+    else if (a === "usehint") {
+      const sig = t.dataset.sig, i = +t.dataset.i, fs = S.files.filter((f) => f.signature === sig);
+      fs.forEach((f) => { const c = f.cols.find((x) => x.index === i); c.unit = t.dataset.u; c.unit_source = "user"; });
+      S.confirmed[sig] = false; S.run = null; render(); runChecks(fs.map((f) => f.id)).then(render);
+    }
     else if (a === "confirm") { S.confirmed[t.dataset.sig] = true; render(); }
     else if (a === "pfile") { S.previewFile = t.dataset.id; render(); }
     else if (a === "mode") { S.settings.mode = t.dataset.v; render(); refreshPreview(); }

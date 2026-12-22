@@ -17,17 +17,79 @@ DISP_UNITS = {"mm": 1.0, "in": 25.4, "um": 1e-3, "m": 1000.0, "cm": 10.0}
 TIME_UNITS = {"s": 1.0, "ms": 1e-3, "min": 60.0}
 
 
-def _num(s):
-    s = str(s).strip().strip('"').strip()
+# "1,234" or "12,345.6": commas that group thousands. "0,123" is never one.
+_GROUP = r"[-+]?[1-9]\d{0,2}(?:%s\d{3})+"
+_THOU_COMMA = re.compile(_GROUP % "," + r"(?:\.\d*)?(?:[eE][-+]?\d+)?$")
+_THOU_DOT = re.compile(_GROUP % r"\." + r"(?:,\d*)?(?:[eE][-+]?\d+)?$")
+_DEC_COMMA = re.compile(r"[-+]?\d*,\d+(?:[eE][-+]?\d+)?$")
+
+
+def _clean_cell(s):
+    return str(s).strip().strip('"').strip()
+
+
+def comma_style(rows, delim):
+    """What a comma inside a number means in this file: "decimal" or "thousands".
+    Decided once for the whole file, because "1,234" alone can be either."""
+    group_only = has_dot = False
+    for r in rows:
+        for c in r:
+            c = _clean_cell(c)
+            if "," not in c:
+                if "." in c and re.fullmatch(r"[-+]?\d*\.\d+(?:[eE][-+]?\d+)?", c):
+                    has_dot = True
+                continue
+            if "." in c:  # both marks in one number: the last one is the decimal mark
+                if _THOU_COMMA.match(c):
+                    return "thousands"
+                if _THOU_DOT.match(c):
+                    return "decimal"
+                continue
+            if _THOU_COMMA.match(c):
+                group_only = True
+            elif _DEC_COMMA.match(c):
+                return "decimal"
+    if group_only:
+        return "thousands" if has_dot or delim != "semicolon" else "decimal"
+    return "decimal"
+
+
+def _num(s, commas="decimal"):
+    s = _clean_cell(s)
     if s == "":
         return None
     try:
         return float(s)
     except ValueError:
+        pass
+    if "," not in s:
+        return None
+    if commas == "thousands":
+        s = s.replace(",", "") if _THOU_COMMA.match(s) else s
+    elif _THOU_DOT.match(s):
+        s = s.replace(".", "").replace(",", ".")
+    else:
+        s = s.replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def decode(data):
+    """Bytes to text. UTF-16 only when the file shows it, so Windows files with a ° or µ still open."""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", errors="replace")
+    head = data[:2000]
+    if head.count(b"\x00") > 0.2 * len(head):
+        enc = "utf-16-le" if head[1::2].count(b"\x00") >= head[::2].count(b"\x00") else "utf-16-be"
+        return data.decode(enc, errors="replace")
+    for enc in ("utf-8-sig", "cp1252"):
         try:
-            return float(s.replace(",", "."))
-        except ValueError:
-            return None
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("latin-1")
 
 
 def _rows_from_text(text):
@@ -68,10 +130,10 @@ def _strip_trailing(rows):
     return out
 
 
-def _is_numeric_row(r, ncol=None):
+def _is_numeric_row(r, commas="decimal"):
     if not r:
         return False
-    vals = [_num(x) for x in r]
+    vals = [_num(x, commas) for x in r]
     good = sum(v is not None for v in vals)
     return good >= max(2, int(0.8 * len(r)))
 
@@ -86,26 +148,17 @@ def read_table(name, data):
         rows = _rows_from_xlsx(data)
         meta["format"] = "xlsx"
     else:
-        if isinstance(data, bytes):
-            for enc in ("utf-8-sig", "utf-16", "latin-1"):
-                try:
-                    text = data.decode(enc)
-                    if enc == "utf-16" and "\x00" in text:
-                        continue
-                    break
-                except UnicodeDecodeError:
-                    continue
-        else:
-            text = data
+        text = decode(data) if isinstance(data, bytes) else data
         rows, delim = _rows_from_text(text)
         meta["format"] = "text"
         meta["delimiter"] = delim
     rows = _strip_trailing(rows)
+    commas = comma_style(rows, meta.get("delimiter"))
 
     # first block of at least 5 numeric rows
     start = None
     for i in range(len(rows)):
-        if _is_numeric_row(rows[i]) and all(_is_numeric_row(rows[j]) for j in range(i, min(i + 5, len(rows)))):
+        if _is_numeric_row(rows[i], commas) and all(_is_numeric_row(rows[j], commas) for j in range(i, min(i + 5, len(rows)))):
             start = i
             break
     if start is None:
@@ -135,7 +188,7 @@ def read_table(name, data):
 
     data_rows = []
     for r in rows[start:]:
-        vals = [_num(x) for x in (list(r) + [""] * width)[:width]]
+        vals = [_num(x, commas) for x in (list(r) + [""] * width)[:width]]
         if sum(v is not None for v in vals) < max(2, int(0.8 * width)):
             if data_rows:
                 # allow a few junk rows inside data, stop on a footer block
@@ -155,26 +208,45 @@ def _looks_units(r):
     txt = " ".join(str(c) for c in r).lower()
     if not txt.strip():
         return False
-    toks = [str(c).strip().strip("()[]").lower() for c in r if str(c).strip()]
-    known = set(LOAD_UNITS) | set(DISP_UNITS) | set(TIME_UNITS) | {"sec", "inch", "inches", "mm/min", "µm", "μm", "pt", "-"}
+    toks = [str(c).strip().strip("()[]").rstrip(".").lower() for c in r if str(c).strip()]
+    known = set(LOAD_UNITS) | set(DISP_UNITS) | set(TIME_UNITS) | set(UNIT_ALIAS) | {"mm/min", "µm", "μm", "pt", "-", "°c", "°f", "c", "f"}
     return sum(t in known for t in toks) >= max(1, len(toks) // 2)
 
 
+UNIT_ALIAS = {"sec": "s", "secs": "s", "seconds": "s", "second": "s", "msec": "ms", "inch": "in", "inches": "in",
+              "minutes": "min", "minute": "min", "millimeter": "mm", "millimeters": "mm",
+              "lbs": "lbf", "lb": "lbf", "pounds": "lbf", "kips": "kip", "kilonewton": "kn", "kilonewtons": "kn",
+              "newton": "n", "newtons": "n", "micron": "um", "microns": "um"}
+
+
 def _unit_from_text(s):
-    s = s.lower()
-    m = re.search(r"[\(\[]\s*([a-zµμ/]+)\s*[\)\]]", s)
-    tok = m.group(1) if m else s.strip()
-    tok = tok.replace("µ", "u").replace("μ", "u")
-    alias = {"sec": "s", "secs": "s", "seconds": "s", "second": "s", "msec": "ms", "inch": "in", "inches": "in",
-             "lbs": "lbf", "lb": "lbf", "kips": "kip", "kilonewton": "kn", "newton": "n", "micron": "um", "microns": "um"}
-    tok = alias.get(tok, tok)
-    for table, kind in ((LOAD_UNITS, "load"), (DISP_UNITS, "disp"), (TIME_UNITS, "time")):
-        if tok in table:
-            return tok, kind
+    """Unit named in a header or units cell: "Load (kN)", "in.", "Load, lbf", "lld_mm"."""
+    s = s.lower().replace("µ", "u").replace("μ", "u")
+
+    def look(tok):
+        tok = tok.strip().rstrip(".")
+        tok = UNIT_ALIAS.get(tok, tok)
+        for table, kind in ((LOAD_UNITS, "load"), (DISP_UNITS, "disp"), (TIME_UNITS, "time")):
+            if tok in table:
+                return tok, kind
+        return None
+    for m in re.finditer(r"[\(\[]\s*([a-z/]+)\.?\s*[\)\]]", s):
+        got = look(m.group(1))
+        if got:
+            return got
+    got = look(s)
+    if got:
+        return got
+    # last word of the name, after a comma, space, slash or underscore. A bare "m" is too vague here.
+    m = re.search(r"[,_\s/\-]([a-z]+)\.?\s*$", s)
+    if m and m.group(1) != "m":
+        got = look(m.group(1))
+        if got:
+            return got
     # words inside the name
-    for word, kind in (("kn", "load"), ("lbf", "load"), ("kip", "load"), ("mm", "disp"), ("inch", "disp")):
-        if re.search(r"\b" + word + r"\b", s):
-            return ({"inch": "in"}.get(word, word)), kind
+    for word, kind in (("kn", "load"), ("lbf", "load"), ("lbs", "load"), ("kip", "load"), ("mm", "disp"), ("inch", "disp")):
+        if re.search(r"(?<![a-z])" + word + r"(?![a-z])", s):
+            return ({"inch": "in", "lbs": "lbf"}.get(word, word)), kind
     return None, None
 
 

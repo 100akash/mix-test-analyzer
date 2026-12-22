@@ -34,7 +34,7 @@ def _text(data):
                 return data.decode(enc).lstrip("\ufeff")
             except UnicodeDecodeError:
                 continue
-    for enc in ("utf-8-sig", "latin-1"):
+    for enc in ("utf-8-sig", "cp1252", "latin-1"):
         try:
             return data.decode(enc)
         except UnicodeDecodeError:
