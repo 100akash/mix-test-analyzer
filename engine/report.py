@@ -13,7 +13,7 @@ import core
 import methods
 import specs
 
-VERSION = "0.4"
+VERSION = "0.5"
 SHORT = specs.SHORT
 NAVY, ORANGE, GREY = "#13294B", "#FF5F05", "#9A968C"
 PAL = [NAVY, ORANGE, "#7A1F1F", "#1B6B3A", "#5B6F95", "#C84113"]

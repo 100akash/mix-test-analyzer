@@ -2,6 +2,21 @@
 
 Major updates get a new version. Small fixes and tweaks between versions are not listed.
 
+## v0.5 (December 2026)
+
+Work with several mixes at once, and a quick guide.
+
+- Mixes: sort the uploaded files into mixes, by drag and drop. Each mix gets its own run, PDF report and folder in the download, plus one `_all-mixes.xlsx` with every mix.
+- Compare: a fifth step that puts the mixes of one test side by side, with a color you can pick for each mix.
+- Results file: the download holds a `_results.json`. Drop it, or the whole download, in Upload to get the mixes back.
+- Upload: the first 10 rows show as a table, so you pick the columns by looking at them. Units are set automatically and can be changed.
+- Upload: warns when a record stops early, reads thousands commas and inch units, and suggests the unit that fits the loading rate.
+- Test step: picking a test card opens Upload directly.
+- Quick guide in pictures, on the first visit and from the ? button.
+- Keyboard: Tab, Enter and the arrow keys move between boxes, like a spreadsheet. The cursor stays in place while results update.
+- Reports and charts hold up with many mixes.
+- HWTT: reads SmarTracker files saved as UTF-16.
+
 ## v0.4 (December 2026)
 
 - Tests: HWTT (AASHTO T 324-23) at high temperature. Reads the InstroTek SmarTracker result file and profile log directly, and any CSV, TXT or XLSX table with passes and rut depth. A profile log is matched to its wheel by its data. Each wheel is one replicate.
